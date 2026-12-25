@@ -1,0 +1,66 @@
+namespace bloody.agents
+
+test "Feedback.record and Feedback.list isolate entries per run" {
+    provide { bloody.Storage.Memory } {
+        let missing = Feedback.list("run-missing")?
+        assert missing.is_empty()
+        let first = Feedback { run_id: "run-a", step: "draft", rating: .Up, comment: "accurate" }
+        let second = Feedback { run_id: "run-a", rating: .Score { value: 4 } }
+        let other = Feedback { run_id: "run-b", step: "reply", rating: .Down, comment: "unclear" }
+        Feedback.record(first)?
+        Feedback.record(other)?
+        Feedback.record(second)?
+        let run_a = Feedback.list("run-a")?
+        let run_b = Feedback.list("run-b")?
+        assert run_a == [first, second]
+        assert run_b == [other]
+    }
+}
+
+test "Feedback.summarize returns zeroed summary for an empty list" {
+    let empty: Vec<Feedback> = []
+    let summary = Feedback.summarize(empty)
+    assert summary == FeedbackSummary {
+        total: 0,
+        positive: 0,
+        negative: 0,
+        mean_score: 0.0,
+    }
+    provide { bloody.Storage.Memory } {
+        let stored = Feedback.list("no-feedback")?
+        assert Feedback.summarize(stored) == FeedbackSummary {
+            total: 0,
+            positive: 0,
+            negative: 0,
+            mean_score: 0.0,
+        }
+    }
+}
+
+test "Feedback.summarize combines Up, Down and clamped Score ratings" {
+    let items: Vec<Feedback> = [
+        Feedback { run_id: "mix", rating: .Up },
+        Feedback { run_id: "mix", rating: .Down },
+        Feedback { run_id: "mix", rating: .Score { value: 7 } },
+        Feedback { run_id: "mix", rating: .Score { value: 4 } },
+        Feedback { run_id: "mix", rating: .Score { value: 3 } },
+        Feedback { run_id: "mix", rating: .Score { value: 2 } },
+        Feedback { run_id: "mix", rating: .Score { value: 1 } },
+        Feedback { run_id: "mix", rating: .Score { value: 0 } },
+    ]
+    let summary = Feedback.summarize(items)
+    assert summary.total == 8
+    assert summary.positive == 3
+    assert summary.negative == 4
+    assert summary.mean_score > 0.499 && summary.mean_score < 0.501
+    let clamped: Vec<Feedback> = [
+        Feedback { run_id: "clamp", rating: .Score { value: 9 } },
+        Feedback { run_id: "clamp", rating: .Score { value: 5 } },
+    ]
+    assert Feedback.summarize(clamped) == FeedbackSummary {
+        total: 2,
+        positive: 2,
+        negative: 0,
+        mean_score: 1.0,
+    }
+}
