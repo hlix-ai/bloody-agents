@@ -1,0 +1,552 @@
+/// Plain-value Agent Client Protocol (ACP) JSON-RPC 2.0 server, durable sessions and client.
+namespace bloody.acp
+
+/// ACP protocol version advertised during `initialize`.
+pub const PROTOCOL_VERSION: u64 = 1
+
+/// Agent identity returned during the ACP `initialize` handshake.
+@derive(Eq, Show, std.Json)
+pub struct AgentMeta {
+    pub name: str,
+    pub version: str,
+}
+
+/// Reason a `session/prompt` turn ended.
+@derive(Copy, Eq, Show, std.Json)
+pub enum StopReason {
+    EndTurn,
+    Waiting,
+    Cancelled,
+    MaxTurns,
+}
+
+/// Durable ACP session snapshot persisted in `bloody.Storage`.
+@derive(Eq, Show, std.Json)
+pub struct Session {
+    pub id: str,
+    pub cwd: str = "",
+    pub active: bool = true,
+    pub turns: u64 = 0,
+}
+
+/// Outcome returned by `session/prompt` and `AcpClient.prompt`.
+@derive(Eq, Show, std.Json)
+pub struct PromptReply {
+    pub session_id: str,
+    pub stop_reason: StopReason,
+    pub output: str,
+    pub ask: Option<str> = .None,
+}
+
+/// Transport used by `AcpClient` to send JSON-RPC 2.0 payloads to an ACP endpoint.
+pub shareable service AcpTransport {
+    fn send(json_rpc: str) -> str
+}
+
+/// Namespace holder for ACP client helpers backed by `AcpTransport`.
+@derive(Copy, Eq, Show)
+pub struct AcpClient {}
+
+priv enum RpcId {
+    Null,
+    Int { value: i64 },
+    UInt { value: u64 },
+    Float { value: f64 },
+    Text { value: str },
+}
+
+priv struct NewSessionParams {
+    session_id: str,
+    cwd: str,
+}
+
+priv struct PromptParams {
+    session_id: str,
+    text: str,
+}
+
+/// Handles ACP JSON-RPC 2.0 requests on `POST /acp`.
+/// Sessions are persisted in `bloody.Storage` under `"@acp/<id>"`.
+pub fn handle_acp(
+    req: bloody.serve.Request,
+    meta: AgentMeta,
+    on_prompt: (str, str) -> Result<str, bloody.Error>,
+) -> bloody.serve.Response needs { bloody.Storage } {
+    if req.method == .POST && bloody.serve.match_path("/acp", req.path) is .Some(_) {
+        return json_response(handle_rpc(req.body, meta, on_prompt))
+    }
+    bloody.serve.Response.error(404, "not found")
+}
+
+/// Sends a `session/new` JSON-RPC 2.0 request over `AcpTransport` and returns the session ID.
+pub fn AcpClient.new_session(id: str, cwd: str) -> Result<str, str> needs { AcpTransport } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_i64("id", 1)
+    w.field_str("method", "session/new")
+    w.key("params")
+    w.begin_object()
+    w.field_str("sessionId", id)
+    w.field_str("cwd", cwd)
+    w.end_object()
+    w.end_object()
+    let req = std.json.Writer.finish(move w)
+    let reply = AcpTransport.send(req)
+    let result_json = match extract_result_json(reply) {
+        .Ok(raw) => raw,
+        .Err(msg) => return .Err(msg),
+    }
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(result_json)
+    let result = match parsed {
+        .Ok(v) => v,
+        .Err(bad) => return .Err("invalid ACP session/new result JSON: $bad"),
+    }
+    let .Some(id_view) = result.get_view("sessionId") else {
+        return .Err("ACP session/new response missing sessionId")
+    }
+    match id_view.as_str() {
+        .Some(session_id) => .Ok(session_id),
+        .None => .Err("ACP session/new sessionId must be a string"),
+    }
+}
+
+/// Sends a `session/prompt` JSON-RPC 2.0 request over `AcpTransport` and decodes the `PromptReply`.
+pub fn AcpClient.prompt(session_id: str, text: str) -> Result<PromptReply, str> needs { AcpTransport } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_i64("id", 1)
+    w.field_str("method", "session/prompt")
+    w.key("params")
+    w.begin_object()
+    w.field_str("sessionId", session_id)
+    w.field_str("text", text)
+    w.end_object()
+    w.end_object()
+    let req = std.json.Writer.finish(move w)
+    let reply = AcpTransport.send(req)
+    let result_json = match extract_result_json(reply) {
+        .Ok(raw) => raw,
+        .Err(msg) => return .Err(msg),
+    }
+    let decoded: Result<PromptReply, std.json.Bad> = try std.json.decode<PromptReply>(result_json)
+    match decoded {
+        .Ok(prompt_reply) => .Ok(prompt_reply),
+        .Err(bad) => .Err("invalid ACP prompt reply payload: $bad"),
+    }
+}
+
+/// Sends a `session/cancel` JSON-RPC 2.0 request over `AcpTransport` and returns the cancellation flag.
+pub fn AcpClient.cancel(session_id: str) -> Result<bool, str> needs { AcpTransport } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_i64("id", 1)
+    w.field_str("method", "session/cancel")
+    w.key("params")
+    w.begin_object()
+    w.field_str("sessionId", session_id)
+    w.end_object()
+    w.end_object()
+    let req = std.json.Writer.finish(move w)
+    let reply = AcpTransport.send(req)
+    let result_json = match extract_result_json(reply) {
+        .Ok(raw) => raw,
+        .Err(msg) => return .Err(msg),
+    }
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(result_json)
+    let result = match parsed {
+        .Ok(v) => v,
+        .Err(bad) => return .Err("invalid ACP session/cancel result JSON: $bad"),
+    }
+    let .Some(cancelled_view) = result.get_view("cancelled") else {
+        return .Err("ACP session/cancel response missing cancelled")
+    }
+    match cancelled_view.as_bool() {
+        .Some(flag) => .Ok(flag),
+        .None => .Err("ACP session/cancel cancelled must be a boolean"),
+    }
+}
+
+priv fn handle_rpc(
+    body: str,
+    meta: AgentMeta,
+    on_prompt: (str, str) -> Result<str, bloody.Error>,
+) -> str needs { bloody.Storage } {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(body)
+    let val = match parsed {
+        .Ok(v) => v,
+        .Err(std.json.Bad { .. }) => return rpc_error(.Null, -32700, "parse error"),
+    }
+    if !val.is_object() {
+        return rpc_error(.Null, -32600, "invalid request")
+    }
+    let req_id = match parse_id(val) {
+        .Some(parsed_id) => parsed_id,
+        .None => RpcId.Null,
+    }
+    let method = match val.get_view("method") {
+        .Some(m) => m.as_str() ?? "",
+        .None => "",
+    }
+    if method.is_empty() {
+        return rpc_error(req_id, -32600, "invalid request")
+    }
+    if method == "initialize" {
+        return initialize_response(req_id, meta)
+    }
+    if method == "session/new" {
+        return handle_new_session(req_id, val)
+    }
+    if method == "session/prompt" {
+        return handle_prompt(req_id, val, on_prompt)
+    }
+    if method == "session/cancel" {
+        return handle_cancel(req_id, val)
+    }
+    rpc_error(req_id, -32601, "method not found")
+}
+
+priv fn handle_new_session(req_id: RpcId, val: std.json.Value) -> str needs { bloody.Storage } {
+    let params = match parse_new_session_params(val) {
+        .Ok(p) => p,
+        .Err(msg) => return rpc_error(req_id, -32602, msg),
+    }
+    let session = Session {
+        id: params.session_id.clone(),
+        cwd: params.cwd,
+        active: true,
+        turns: 0,
+    }
+    let encoded = std.json.encode(session)
+    match save_session_entry(params.session_id, encoded) {
+        .None => new_session_result_json(req_id, params.session_id),
+        .Some(why) => rpc_error(req_id, -32603, why),
+    }
+}
+
+priv fn handle_prompt(
+    req_id: RpcId,
+    val: std.json.Value,
+    on_prompt: (str, str) -> Result<str, bloody.Error>,
+) -> str needs { bloody.Storage } {
+    let params = match parse_prompt_params(val) {
+        .Ok(p) => p,
+        .Err(msg) => return rpc_error(req_id, -32602, msg),
+    }
+    let session = match load_session_entry(params.session_id) {
+        .Ok(.Some(found)) => found,
+        .Ok(.None) => {
+            let missing_id = params.session_id
+            return rpc_error(req_id, -32602, "session not found: $missing_id")
+        },
+        .Err(why) => return rpc_error(req_id, -32603, why),
+    }
+    if !session.active {
+        let cancelled = PromptReply {
+            session_id: params.session_id.clone(),
+            stop_reason: .Cancelled,
+            output: "",
+        }
+        return value_result_json(req_id, std.json.encode(cancelled))
+    }
+    let reply = match on_prompt(params.session_id, params.text) {
+        .Ok(output) => PromptReply {
+            session_id: params.session_id.clone(),
+            stop_reason: .EndTurn,
+            output,
+        },
+        .Err(bloody.Error.Waiting { ask, .. }) => PromptReply {
+            session_id: params.session_id.clone(),
+            stop_reason: .Waiting,
+            output: "",
+            ask: .Some(ask),
+        },
+        .Err(bloody.Error.TooManyMoves { graph }) => PromptReply {
+            session_id: params.session_id.clone(),
+            stop_reason: .MaxTurns,
+            output: "too many moves in graph: $graph",
+        },
+        .Err(err) => PromptReply {
+            session_id: params.session_id.clone(),
+            stop_reason: .EndTurn,
+            output: "$err",
+        },
+    }
+    let updated = Session {
+        id: session.id,
+        cwd: session.cwd,
+        active: session.active,
+        turns: session.turns + 1,
+    }
+    match save_session_entry(params.session_id, std.json.encode(updated)) {
+        .None => value_result_json(req_id, std.json.encode(reply)),
+        .Some(why) => rpc_error(req_id, -32603, why),
+    }
+}
+
+priv fn handle_cancel(req_id: RpcId, val: std.json.Value) -> str needs { bloody.Storage } {
+    let session_id = match require_session_id(val) {
+        .Ok(found_id) => found_id,
+        .Err(msg) => return rpc_error(req_id, -32602, msg),
+    }
+    let session = match load_session_entry(session_id) {
+        .Ok(.Some(found)) => found,
+        .Ok(.None) => return rpc_error(req_id, -32602, "session not found: $session_id"),
+        .Err(why) => return rpc_error(req_id, -32603, why),
+    }
+    let updated = Session {
+        id: session.id,
+        cwd: session.cwd,
+        active: false,
+        turns: session.turns,
+    }
+    match save_session_entry(session_id, std.json.encode(updated)) {
+        .None => cancel_result_json(req_id),
+        .Some(why) => rpc_error(req_id, -32603, why),
+    }
+}
+
+priv fn parse_new_session_params(val: std.json.Value) -> Result<NewSessionParams, str> {
+    let .Some(params) = val.get_view("params") else {
+        return .Err("invalid params: missing params object")
+    }
+    if !params.is_object() {
+        return .Err("invalid params: params must be an object")
+    }
+    let .Some(id_view) = params.get_view("sessionId") else {
+        return .Err("invalid params: missing sessionId")
+    }
+    let .Some(session_id) = id_view.as_str() else {
+        return .Err("invalid params: sessionId must be a string")
+    }
+    if session_id.is_empty() {
+        return .Err("invalid params: sessionId must be non-empty")
+    }
+    let cwd = match params.get_view("cwd") {
+        .None => "",
+        .Some(cwd_view) => match cwd_view.as_str() {
+            .Some(text) => text,
+            .None => return .Err("invalid params: cwd must be a string"),
+        },
+    }
+    .Ok(NewSessionParams { session_id, cwd })
+}
+
+priv fn parse_prompt_params(val: std.json.Value) -> Result<PromptParams, str> {
+    let .Some(params) = val.get_view("params") else {
+        return .Err("invalid params: missing params object")
+    }
+    if !params.is_object() {
+        return .Err("invalid params: params must be an object")
+    }
+    let .Some(id_view) = params.get_view("sessionId") else {
+        return .Err("invalid params: missing sessionId")
+    }
+    let .Some(session_id) = id_view.as_str() else {
+        return .Err("invalid params: sessionId must be a string")
+    }
+    if session_id.is_empty() {
+        return .Err("invalid params: sessionId must be non-empty")
+    }
+    let .Some(text_view) = params.get_view("text") else {
+        return .Err("invalid params: missing text")
+    }
+    let .Some(text) = text_view.as_str() else {
+        return .Err("invalid params: text must be a string")
+    }
+    .Ok(PromptParams { session_id, text })
+}
+
+priv fn require_session_id(val: std.json.Value) -> Result<str, str> {
+    let .Some(params) = val.get_view("params") else {
+        return .Err("invalid params: missing params object")
+    }
+    if !params.is_object() {
+        return .Err("invalid params: params must be an object")
+    }
+    let .Some(id_view) = params.get_view("sessionId") else {
+        return .Err("invalid params: missing sessionId")
+    }
+    let .Some(session_id) = id_view.as_str() else {
+        return .Err("invalid params: sessionId must be a string")
+    }
+    if session_id.is_empty() {
+        return .Err("invalid params: sessionId must be non-empty")
+    }
+    .Ok(session_id)
+}
+
+priv fn save_session_entry(session_id: str, entry: str) -> Option<str> needs { bloody.Storage } {
+    let log = "@acp/$session_id"
+    let opened: Result<Vec<str>, bloody.Storage.Error> = try {
+        bloody.Storage.open(log)?
+    }
+    let entries = match opened {
+        .Ok(e) => e,
+        .Err(err) => return .Some("failed to open session log '$log': $err"),
+    }
+    let at = entries.len()
+    let appended: Result<(), bloody.Storage.Error> = try {
+        bloody.Storage.append(log, at, entry)?
+    }
+    bloody.Storage.close(log)
+    match move appended {
+        .Ok(_) => .None,
+        .Err(err) => .Some("failed to append session snapshot to '$log': $err"),
+    }
+}
+
+priv fn load_session_entry(session_id: str) -> Result<Option<Session>, str> needs { bloody.Storage } {
+    let log = "@acp/$session_id"
+    let opened: Result<Vec<str>, bloody.Storage.Error> = try {
+        bloody.Storage.open(log)?
+    }
+    let entries = match opened {
+        .Ok(e) => e,
+        .Err(err) => return .Err("failed to open session log '$log': $err"),
+    }
+    bloody.Storage.close(log)
+    if entries.is_empty() {
+        return .Ok(.None)
+    }
+    let last = entries[entries.len() - 1].clone()
+    let decoded: Result<Session, std.json.Bad> = try std.json.decode<Session>(last)
+    match decoded {
+        .Ok(session) => .Ok(.Some(session)),
+        .Err(bad) => .Err("failed to decode session snapshot from '$log': $bad"),
+    }
+}
+
+priv fn extract_result_json(reply: str) -> Result<str, str> {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(reply)
+    let root = match parsed {
+        .Ok(v) => v,
+        .Err(bad) => return .Err("invalid ACP response JSON: $bad"),
+    }
+    if root.get_view("error") is .Some(err_obj) {
+        let err_msg = match err_obj.get_view("message") {
+            .Some(v) => v.as_str() ?? "ACP error",
+            .None => "ACP error",
+        }
+        return .Err(err_msg)
+    }
+    let .Some(result) = root.get_view("result") else {
+        return .Err("ACP response missing result")
+    }
+    .Ok(result.encode())
+}
+
+priv fn json_response(body: str) -> bloody.serve.Response {
+    bloody.serve.Response {
+        status: 200,
+        headers: [bloody.serve.Header { name: "content-type", value: "application/json" }],
+        body: body.clone(),
+    }
+}
+
+priv fn parse_id(val: std.json.Value) -> Option<RpcId> {
+    let .Some(id_view) = val.get_view("id") else { return .None }
+    if id_view.is_null() {
+        return .Some(.Null)
+    }
+    if id_view.as_str() is .Some(s) {
+        return .Some(.Text { value: s })
+    }
+    if id_view.as_i64() is .Some(n) {
+        return .Some(.Int { value: n })
+    }
+    if id_view.as_u64() is .Some(u) {
+        return .Some(.UInt { value: u })
+    }
+    if id_view.as_f64() is .Some(f) {
+        return .Some(.Float { value: f })
+    }
+    .Some(.Null)
+}
+
+priv fn write_id(mut w: std.json.Writer, id: RpcId) {
+    match id {
+        .Null => w.field_null("id"),
+        .Int { value } => w.field_i64("id", value),
+        .UInt { value } => w.field_u64("id", value),
+        .Float { value } => w.field_f64("id", value),
+        .Text { value } => w.field_str("id", value),
+    }
+}
+
+priv fn initialize_response(req_id: RpcId, meta: AgentMeta) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    write_id(mut w, req_id)
+    w.key("result")
+    w.begin_object()
+    w.field_u64("protocolVersion", PROTOCOL_VERSION)
+    w.key("agentInfo")
+    w.begin_object()
+    w.field_str("name", meta.name)
+    w.field_str("version", meta.version)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn new_session_result_json(req_id: RpcId, session_id: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    write_id(mut w, req_id)
+    w.key("result")
+    w.begin_object()
+    w.field_str("sessionId", session_id)
+    w.field_bool("active", true)
+    w.end_object()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn cancel_result_json(req_id: RpcId) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    write_id(mut w, req_id)
+    w.key("result")
+    w.begin_object()
+    w.field_bool("cancelled", true)
+    w.end_object()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn value_result_json(req_id: RpcId, encoded: str) -> str {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(encoded)
+    match parsed {
+        .Ok(val) => {
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("jsonrpc", "2.0")
+            write_id(mut w, req_id)
+            w.field<std.json.Value>("result", val)
+            w.end_object()
+            std.json.Writer.finish(move w)
+        },
+        .Err(bad) => rpc_error(req_id, -32603, "failed to encode result: $bad"),
+    }
+}
+
+priv fn rpc_error(id: RpcId, code: i64, message: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    write_id(mut w, id)
+    w.key("error")
+    w.begin_object()
+    w.field_i64("code", code)
+    w.field_str("message", message)
+    w.end_object()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}

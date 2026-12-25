@@ -1,0 +1,9 @@
+/// Plain-value Agent Client Protocol (ACP) JSON-RPC 2.0 server, durable sessions and client.
+Package {
+    name: "bloody.acp"
+    caps: []
+    deps: [
+        Dep { name: "bloody", caps: [] }
+        Dep { name: "bloody.serve", caps: [] }
+    ]
+}
