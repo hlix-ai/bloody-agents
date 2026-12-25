@@ -1,0 +1,154 @@
+namespace bloody.studio
+
+test "GET / returns HTML inspector with title and API paths" {
+    provide { bloody.Storage.Memory } {
+        let empty: Vec<str> = []
+        let resp = handle_studio(bloody.serve.Request { method: .GET, path: "/" }, empty)
+        assert resp.status == 200
+        assert resp.headers == [bloody.serve.Header { name: "content-type", value: "text/html; charset=utf-8" }]
+        assert resp.body.contains("Run Inspector")
+        assert resp.body.contains("/api/runs")
+        assert resp.body.contains("/watch")
+        assert resp.body.contains("/answer")
+        assert !resp.body.contains("innerHTML")
+    }
+}
+
+test "GET /api/runs returns known runs JSON" {
+    provide { bloody.Storage.Memory } {
+        let runs: Vec<str> = ["run-1", "run-2"]
+        let resp = handle_studio(bloody.serve.Request { method: .GET, path: "/api/runs" }, runs)
+        assert resp.status == 200
+        assert resp.headers == [bloody.serve.Header { name: "content-type", value: "application/json" }]
+        assert resp.body == r#"{"runs":["run-1","run-2"]}"#
+
+        let empty: Vec<str> = []
+        let none = handle_studio(bloody.serve.Request { method: .GET, path: "/api/runs" }, empty)
+        assert none.status == 200
+        assert none.body == r#"{"runs":[]}"#
+    }
+}
+
+test "GET /api/runs/:id/watch returns recorded steps and supports from query" {
+    provide { bloody.Storage.Memory } {
+        let _ = bloody.run<u64>("r-watch") { r =>
+            let a = r.step<u64>("first") { 1 }?
+            let b = r.step<u64>("second") { 2 }?
+            let c = r.step<u64>("third") { 3 }?
+            a + b + c
+        }?
+
+        let runs: Vec<str> = ["r-watch"]
+        let all_resp = handle_studio(
+            bloody.serve.Request { method: .GET, path: "/api/runs/r-watch/watch" },
+            runs,
+        )
+        assert all_resp.status == 200
+        assert all_resp.headers == [bloody.serve.Header { name: "content-type", value: "application/json" }]
+        let all_records = std.json.decode<Vec<bloody.LogRecord>>(all_resp.body)?
+        assert all_records.len() == 3
+        assert all_records[0].index == 0
+        assert all_records[0].step == "first"
+        assert all_records[0].output == "1"
+        assert all_records[1].index == 1
+        assert all_records[1].step == "second"
+        assert all_records[2].index == 2
+        assert all_records[2].step == "third"
+
+        let from_resp = handle_studio(
+            bloody.serve.Request { method: .GET, path: "/api/runs/r-watch/watch?from=1" },
+            runs,
+        )
+        assert from_resp.status == 200
+        let tail_records = std.json.decode<Vec<bloody.LogRecord>>(from_resp.body)?
+        assert tail_records.len() == 2
+        assert tail_records[0].index == 1
+        assert tail_records[0].step == "second"
+        assert tail_records[1].index == 2
+        assert tail_records[1].step == "third"
+
+        let mixed_resp = handle_studio(
+            bloody.serve.Request { method: .GET, path: "/api/runs/r-watch/watch?tag=a&from=2" },
+            runs,
+        )
+        assert mixed_resp.status == 200
+        let last_records = std.json.decode<Vec<bloody.LogRecord>>(mixed_resp.body)?
+        assert last_records.len() == 1
+        assert last_records[0].index == 2
+        assert last_records[0].step == "third"
+
+        let _ = bloody.Storage.open("r-watch")?
+        let busy_resp = handle_studio(
+            bloody.serve.Request { method: .GET, path: "/api/runs/r-watch/watch" },
+            runs,
+        )
+        bloody.Storage.close("r-watch")
+        assert busy_resp.status == 409
+    }
+}
+
+test "POST /api/runs/:id/answer records answer, rejects duplicate with 409, and returns 404 on unknown paths" {
+    provide { bloody.Storage.Memory } {
+        let runs: Vec<str> = ["r-ans"]
+        let answered = handle_studio(
+            bloody.serve.Request {
+                method: .POST,
+                path: "/api/runs/r-ans/answer",
+                body: r#"{"step":"approve","value":"true"}"#,
+            },
+            runs,
+        )
+        assert answered.status == 200
+        let reply = std.json.decode<bloody.serve.RunReply>(answered.body)?
+        assert reply == bloody.serve.RunReply {
+            id: "r-ans",
+            status: "answered",
+            step: .Some("approve"),
+        }
+
+        let got = bloody.run<bool>("r-ans") { r => r.wait_for<bool>("approve", "Ship?")? }?
+        assert got
+
+        let dup = handle_studio(
+            bloody.serve.Request {
+                method: .POST,
+                path: "/api/runs/r-ans/answer",
+                body: r#"{"step":"approve","value":"false"}"#,
+            },
+            runs,
+        )
+        assert dup.status == 409
+
+        let bad_body = handle_studio(
+            bloody.serve.Request {
+                method: .POST,
+                path: "/api/runs/r-ans/answer",
+                body: "not-json",
+            },
+            runs,
+        )
+        assert bad_body.status == 400
+
+        let bad_val = handle_studio(
+            bloody.serve.Request {
+                method: .POST,
+                path: "/api/runs/r-ans/answer",
+                body: r#"{"step":"other","value":"not-json"}"#,
+            },
+            runs,
+        )
+        assert bad_val.status == 400
+
+        let missing = handle_studio(
+            bloody.serve.Request { method: .GET, path: "/unknown" },
+            runs,
+        )
+        assert missing.status == 404
+
+        let wrong_method = handle_studio(
+            bloody.serve.Request { method: .POST, path: "/api/runs" },
+            runs,
+        )
+        assert wrong_method.status == 404
+    }
+}
