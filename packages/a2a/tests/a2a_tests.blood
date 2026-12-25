@@ -1,0 +1,220 @@
+namespace bloody.a2a
+
+priv fn sample_card() -> AgentCard {
+    AgentCard {
+        name: "demo-agent",
+        description: "Demo A2A agent",
+        url: "https://example.test/a2a",
+        skills: [
+            AgentSkill {
+                id: "echo",
+                name: "Echo",
+                description: "Echoes task input",
+            },
+        ],
+    }
+}
+
+priv fn dispatch_sample_task(task_id: str, text: str) -> Result<str, bloody.Error> {
+    if text == "wait" {
+        return .Err(bloody.Error.Waiting { name: "approve", ask: "Approve $task_id?" })
+    }
+    if text == "sleep" {
+        return .Err(bloody.Error.Sleeping { name: "cooldown", until_ms: 9999u64 })
+    }
+    if text == "fail" {
+        return .Err(bloody.Error.TooManyMoves { graph: "planner" })
+    }
+    .Ok("done:$task_id:$text")
+}
+
+priv fn post_a2a(body: str) -> bloody.serve.Response needs { bloody.Storage } {
+    handle_a2a(
+        bloody.serve.Request {
+            method: .POST,
+            path: "/a2a",
+            body: body.clone(),
+        },
+        sample_card(),
+    ) { task_id, text =>
+        dispatch_sample_task(task_id, text)
+    }
+}
+
+priv fn assert_rpc_error_code(resp: bloody.serve.Response, expected_code: i64) fails { std.json.Bad } {
+    assert resp.status == 200
+    assert resp.headers.len() == 1
+    assert resp.headers[0].name == "content-type" && resp.headers[0].value == "application/json"
+    let doc = std.json.Value.parse(resp.body)?
+    let .Some(err_obj) = doc.get_view("error") else {
+        assert false
+        return
+    }
+    let .Some(code_val) = err_obj.get_view("code") else {
+        assert false
+        return
+    }
+    assert code_val.as_i64() == .Some(expected_code)
+}
+
+priv layer LocalA2aTransport: A2aTransport needs { bloody.Storage } {
+    fn post(json_rpc: str) -> str {
+        let resp = post_a2a(json_rpc)
+        resp.body
+    }
+}
+
+test "GET /.well-known/agent.json returns the AgentCard" {
+    provide { bloody.Storage.Memory } {
+        let resp = handle_a2a(
+            bloody.serve.Request { method: .GET, path: "/.well-known/agent.json" },
+            sample_card(),
+        ) { task_id, text =>
+            dispatch_sample_task(task_id, text)
+        }
+        assert resp.status == 200
+        assert resp.headers.len() == 1
+        assert resp.headers[0].name == "content-type" && resp.headers[0].value == "application/json"
+        let card = std.json.decode<AgentCard>(resp.body)?
+        assert card == sample_card()
+    }
+}
+
+test "tasks/send maps outcomes to Completed, InputRequired, Working, and Failed" {
+    provide { bloody.Storage.Memory } {
+        let done_resp = post_a2a(r#"{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t-done","text":"hi"}}"#)
+        assert done_resp.status == 200
+        let done_doc = std.json.Value.parse(done_resp.body)?
+        if done_doc.get_view("id") is .Some(v) {
+            assert v.as_i64() == .Some(1)
+        } else {
+            assert false
+        }
+        let .Some(done_res) = done_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let done_task = std.json.decode<A2aTask>(done_res.encode())?
+        assert done_task == A2aTask { id: "t-done", state: .Completed, output: .Some("done:t-done:hi") }
+
+        let wait_resp = post_a2a(r#"{"jsonrpc":"2.0","id":"w-1","method":"tasks/send","params":{"id":"t-wait","text":"wait"}}"#)
+        assert wait_resp.status == 200
+        let wait_doc = std.json.Value.parse(wait_resp.body)?
+        if wait_doc.get_view("id") is .Some(v) {
+            assert v.as_str() == .Some("w-1")
+        } else {
+            assert false
+        }
+        let .Some(wait_res) = wait_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let wait_task = std.json.decode<A2aTask>(wait_res.encode())?
+        assert wait_task == A2aTask { id: "t-wait", state: .InputRequired, prompt: .Some("Approve t-wait?") }
+
+        let sleep_resp = post_a2a(r#"{"jsonrpc":"2.0","id":2,"method":"tasks/send","params":{"id":"t-sleep","text":"sleep"}}"#)
+        let sleep_doc = std.json.Value.parse(sleep_resp.body)?
+        let .Some(sleep_res) = sleep_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let sleep_task = std.json.decode<A2aTask>(sleep_res.encode())?
+        assert sleep_task == A2aTask { id: "t-sleep", state: .Working, prompt: .Some("cooldown") }
+
+        let fail_resp = post_a2a(r#"{"jsonrpc":"2.0","id":3,"method":"tasks/send","params":{"id":"t-fail","text":"fail"}}"#)
+        let fail_doc = std.json.Value.parse(fail_resp.body)?
+        let .Some(fail_res) = fail_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let fail_task = std.json.decode<A2aTask>(fail_res.encode())?
+        assert fail_task.id == "t-fail"
+        assert fail_task.state == .Failed
+        assert fail_task.prompt is .Some(_)
+    }
+}
+
+test "tasks/get returns the latest persisted snapshot and tasks/cancel records Canceled" {
+    provide { bloody.Storage.Memory } {
+        let missing = post_a2a(r#"{"jsonrpc":"2.0","id":1,"method":"tasks/get","params":{"id":"nope"}}"#)
+        assert_rpc_error_code(missing, -32602)?
+
+        let _sent = post_a2a(r#"{"jsonrpc":"2.0","id":2,"method":"tasks/send","params":{"id":"t-life","text":"wait"}}"#)
+        let fetched = post_a2a(r#"{"jsonrpc":"2.0","id":3,"method":"tasks/get","params":{"id":"t-life"}}"#)
+        let fetched_doc = std.json.Value.parse(fetched.body)?
+        let .Some(fetched_res) = fetched_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let fetched_task = std.json.decode<A2aTask>(fetched_res.encode())?
+        assert fetched_task == A2aTask { id: "t-life", state: .InputRequired, prompt: .Some("Approve t-life?") }
+
+        let canceled = post_a2a(r#"{"jsonrpc":"2.0","id":4,"method":"tasks/cancel","params":{"id":"t-life"}}"#)
+        let canceled_doc = std.json.Value.parse(canceled.body)?
+        let .Some(canceled_res) = canceled_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let canceled_task = std.json.decode<A2aTask>(canceled_res.encode())?
+        assert canceled_task == A2aTask { id: "t-life", state: .Canceled }
+
+        let after = post_a2a(r#"{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{"id":"t-life"}}"#)
+        let after_doc = std.json.Value.parse(after.body)?
+        let .Some(after_res) = after_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let after_task = std.json.decode<A2aTask>(after_res.encode())?
+        assert after_task == A2aTask { id: "t-life", state: .Canceled }
+    }
+}
+
+test "handle_a2a returns JSON-RPC error codes and 404 for unknown routes" {
+    provide { bloody.Storage.Memory } {
+        let parse_err = post_a2a("{not json")
+        assert_rpc_error_code(parse_err, -32700)?
+
+        let missing_params = post_a2a(r#"{"jsonrpc":"2.0","id":1,"method":"tasks/send"}"#)
+        assert_rpc_error_code(missing_params, -32602)?
+
+        let missing_text = post_a2a(r#"{"jsonrpc":"2.0","id":2,"method":"tasks/send","params":{"id":"t-1"}}"#)
+        assert_rpc_error_code(missing_text, -32602)?
+
+        let missing_cancel_id = post_a2a(r#"{"jsonrpc":"2.0","id":3,"method":"tasks/cancel","params":{}}"#)
+        assert_rpc_error_code(missing_cancel_id, -32602)?
+
+        let unknown_method = post_a2a(r#"{"jsonrpc":"2.0","id":4,"method":"tasks/unknown"}"#)
+        assert_rpc_error_code(unknown_method, -32601)?
+
+        let wrong_path = handle_a2a(
+            bloody.serve.Request { method: .GET, path: "/other" },
+            sample_card(),
+        ) { task_id, text =>
+            dispatch_sample_task(task_id, text)
+        }
+        assert wrong_path.status == 404
+
+        let wrong_method = handle_a2a(
+            bloody.serve.Request { method: .GET, path: "/a2a" },
+            sample_card(),
+        ) { task_id, text =>
+            dispatch_sample_task(task_id, text)
+        }
+        assert wrong_method.status == 404
+    }
+}
+
+test "A2aClient sends and fetches tasks over A2aTransport" {
+    provide { bloody.Storage.Memory } {
+        provide { LocalA2aTransport } {
+            let sent = A2aClient.send_task("t-client", "ping")
+            assert sent == .Ok(A2aTask { id: "t-client", state: .Completed, output: .Some("done:t-client:ping") })
+
+            let fetched = A2aClient.get_task("t-client")
+            assert fetched == .Ok(A2aTask { id: "t-client", state: .Completed, output: .Some("done:t-client:ping") })
+
+            let missing = A2aClient.get_task("does-not-exist")
+            assert missing is .Err(_)
+        }
+    }
+}

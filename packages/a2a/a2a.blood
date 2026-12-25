@@ -1,0 +1,372 @@
+/// Plain-value Agent-to-Agent (A2A) discovery, JSON-RPC 2.0 server and client.
+namespace bloody.a2a
+
+/// Skill advertised by an agent in its `AgentCard`.
+@derive(Eq, Show, std.Json)
+pub struct AgentSkill {
+    pub id: str,
+    pub name: str,
+    pub description: str,
+}
+
+/// Discovery metadata served at `GET /.well-known/agent.json`.
+@derive(Eq, Show, std.Json)
+pub struct AgentCard {
+    pub name: str,
+    pub description: str,
+    pub url: str,
+    pub version: str = "0.3.0",
+    pub skills: Vec<AgentSkill> = [],
+}
+
+/// Lifecycle state of an A2A task.
+@derive(Copy, Eq, Show, std.Json)
+pub enum TaskState {
+    Submitted,
+    Working,
+    InputRequired,
+    Completed,
+    Canceled,
+    Failed,
+}
+
+/// Snapshot of an A2A task persisted in `bloody.Storage`.
+@derive(Eq, Show, std.Json)
+pub struct A2aTask {
+    pub id: str,
+    pub state: TaskState,
+    pub output: Option<str> = .None,
+    pub prompt: Option<str> = .None,
+}
+
+/// Namespace holder for A2A client helpers backed by `A2aTransport`.
+@derive(Copy, Eq, Show)
+pub struct A2aClient {}
+
+/// Transport used by `A2aClient` to post JSON-RPC 2.0 payloads to an A2A endpoint.
+pub shareable service A2aTransport {
+    fn post(json_rpc: str) -> str
+}
+
+priv enum RpcId {
+    Null,
+    Int { value: i64 },
+    UInt { value: u64 },
+    Float { value: f64 },
+    Text { value: str },
+}
+
+priv struct SendParams {
+    id: str,
+    text: str,
+}
+
+/// Handles A2A discovery (`GET /.well-known/agent.json`) and JSON-RPC 2.0 calls (`POST /a2a`).
+/// Task snapshots are persisted in `bloody.Storage` under `"@a2a/<id>"`.
+pub fn handle_a2a(
+    req: bloody.serve.Request,
+    card: AgentCard,
+    on_task: (str, str) -> Result<str, bloody.Error>,
+) -> bloody.serve.Response needs { bloody.Storage } {
+    if req.method == .GET && bloody.serve.match_path("/.well-known/agent.json", req.path) is .Some(_) {
+        return bloody.serve.Response.json(200, card)
+    }
+    if req.method == .POST && bloody.serve.match_path("/a2a", req.path) is .Some(_) {
+        return json_response(handle_rpc(req.body, on_task))
+    }
+    bloody.serve.Response.error(404, "not found")
+}
+
+/// Sends a `tasks/send` JSON-RPC 2.0 request over `A2aTransport` and decodes the resulting `A2aTask`.
+pub fn A2aClient.send_task(id: str, text: str) -> Result<A2aTask, str> needs { A2aTransport } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_i64("id", 1)
+    w.field_str("method", "tasks/send")
+    w.key("params")
+    w.begin_object()
+    w.field_str("id", id)
+    w.field_str("text", text)
+    w.end_object()
+    w.end_object()
+    let req = std.json.Writer.finish(move w)
+    let reply = A2aTransport.post(req)
+    decode_task_reply(reply)
+}
+
+/// Sends a `tasks/get` JSON-RPC 2.0 request over `A2aTransport` and decodes the resulting `A2aTask`.
+pub fn A2aClient.get_task(id: str) -> Result<A2aTask, str> needs { A2aTransport } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_i64("id", 1)
+    w.field_str("method", "tasks/get")
+    w.key("params")
+    w.begin_object()
+    w.field_str("id", id)
+    w.end_object()
+    w.end_object()
+    let req = std.json.Writer.finish(move w)
+    let reply = A2aTransport.post(req)
+    decode_task_reply(reply)
+}
+
+priv fn handle_rpc(
+    body: str,
+    on_task: (str, str) -> Result<str, bloody.Error>,
+) -> str needs { bloody.Storage } {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(body)
+    let val = match parsed {
+        .Ok(v) => v,
+        .Err(std.json.Bad { .. }) => return rpc_error(.Null, -32700, "parse error"),
+    }
+    if !val.is_object() {
+        return rpc_error(.Null, -32600, "invalid request")
+    }
+    let req_id = match parse_id(val) {
+        .Some(parsed_id) => parsed_id,
+        .None => RpcId.Null,
+    }
+    let method = match val.get_view("method") {
+        .Some(m) => m.as_str() ?? "",
+        .None => "",
+    }
+    if method.is_empty() {
+        return rpc_error(req_id, -32600, "invalid request")
+    }
+    if method == "tasks/send" {
+        return handle_send(req_id, val, on_task)
+    }
+    if method == "tasks/get" {
+        return handle_get(req_id, val)
+    }
+    if method == "tasks/cancel" {
+        return handle_cancel(req_id, val)
+    }
+    rpc_error(req_id, -32601, "method not found")
+}
+
+priv fn handle_send(
+    req_id: RpcId,
+    val: std.json.Value,
+    on_task: (str, str) -> Result<str, bloody.Error>,
+) -> str needs { bloody.Storage } {
+    let params = match parse_send_params(val) {
+        .Ok(p) => p,
+        .Err(msg) => return rpc_error(req_id, -32602, msg),
+    }
+    let task = match on_task(params.id, params.text) {
+        .Ok(output) => A2aTask { id: params.id.clone(), state: .Completed, output: .Some(output) },
+        .Err(bloody.Error.Waiting { ask, .. }) => A2aTask { id: params.id.clone(), state: .InputRequired, prompt: .Some(ask) },
+        .Err(bloody.Error.Sleeping { name, .. }) => A2aTask { id: params.id.clone(), state: .Working, prompt: .Some(name) },
+        .Err(err) => A2aTask { id: params.id.clone(), state: .Failed, prompt: .Some("$err") },
+    }
+    let encoded = std.json.encode(task)
+    match save_task_entry(params.id, encoded) {
+        .None => task_result_json(req_id, encoded),
+        .Some(why) => rpc_error(req_id, -32603, why),
+    }
+}
+
+priv fn handle_get(req_id: RpcId, val: std.json.Value) -> str needs { bloody.Storage } {
+    let task_id = match require_task_id(val) {
+        .Ok(found_id) => found_id,
+        .Err(msg) => return rpc_error(req_id, -32602, msg),
+    }
+    match load_task_entry(task_id) {
+        .Ok(.Some(raw)) => task_result_json(req_id, raw),
+        .Ok(.None) => rpc_error(req_id, -32602, "task not found: $task_id"),
+        .Err(why) => rpc_error(req_id, -32603, why),
+    }
+}
+
+priv fn handle_cancel(req_id: RpcId, val: std.json.Value) -> str needs { bloody.Storage } {
+    let task_id = match require_task_id(val) {
+        .Ok(found_id) => found_id,
+        .Err(msg) => return rpc_error(req_id, -32602, msg),
+    }
+    let task = A2aTask { id: task_id.clone(), state: .Canceled }
+    let encoded = std.json.encode(task)
+    match save_task_entry(task_id, encoded) {
+        .None => task_result_json(req_id, encoded),
+        .Some(why) => rpc_error(req_id, -32603, why),
+    }
+}
+
+priv fn parse_send_params(val: std.json.Value) -> Result<SendParams, str> {
+    let .Some(params) = val.get_view("params") else {
+        return .Err("invalid params: missing params object")
+    }
+    if !params.is_object() {
+        return .Err("invalid params: params must be an object")
+    }
+    let .Some(id_view) = params.get_view("id") else {
+        return .Err("invalid params: missing id")
+    }
+    let .Some(task_id) = id_view.as_str() else {
+        return .Err("invalid params: id must be a string")
+    }
+    if task_id.is_empty() {
+        return .Err("invalid params: id must be non-empty")
+    }
+    let .Some(text_view) = params.get_view("text") else {
+        return .Err("invalid params: missing text")
+    }
+    let .Some(text) = text_view.as_str() else {
+        return .Err("invalid params: text must be a string")
+    }
+    .Ok(SendParams { id: task_id, text })
+}
+
+priv fn require_task_id(val: std.json.Value) -> Result<str, str> {
+    let .Some(params) = val.get_view("params") else {
+        return .Err("invalid params: missing params object")
+    }
+    if !params.is_object() {
+        return .Err("invalid params: params must be an object")
+    }
+    let .Some(id_view) = params.get_view("id") else {
+        return .Err("invalid params: missing id")
+    }
+    let .Some(task_id) = id_view.as_str() else {
+        return .Err("invalid params: id must be a string")
+    }
+    if task_id.is_empty() {
+        return .Err("invalid params: id must be non-empty")
+    }
+    .Ok(task_id)
+}
+
+priv fn save_task_entry(task_id: str, entry: str) -> Option<str> needs { bloody.Storage } {
+    let log = "@a2a/$task_id"
+    let opened: Result<Vec<str>, bloody.Storage.Error> = try {
+        bloody.Storage.open(log)?
+    }
+    let entries = match opened {
+        .Ok(e) => e,
+        .Err(err) => return .Some("failed to open task log '$log': $err"),
+    }
+    let at = entries.len()
+    let appended: Result<(), bloody.Storage.Error> = try {
+        bloody.Storage.append(log, at, entry)?
+    }
+    bloody.Storage.close(log)
+    match move appended {
+        .Ok(_) => .None,
+        .Err(err) => .Some("failed to append task snapshot to '$log': $err"),
+    }
+}
+
+priv fn load_task_entry(task_id: str) -> Result<Option<str>, str> needs { bloody.Storage } {
+    let log = "@a2a/$task_id"
+    let opened: Result<Vec<str>, bloody.Storage.Error> = try {
+        bloody.Storage.open(log)?
+    }
+    let entries = match opened {
+        .Ok(e) => e,
+        .Err(err) => return .Err("failed to open task log '$log': $err"),
+    }
+    bloody.Storage.close(log)
+    if entries.is_empty() {
+        return .Ok(.None)
+    }
+    let last = entries[entries.len() - 1].clone()
+    let decoded: Result<A2aTask, std.json.Bad> = try std.json.decode<A2aTask>(last)
+    match decoded {
+        .Ok(_) => .Ok(.Some(last)),
+        .Err(bad) => .Err("failed to decode task snapshot from '$log': $bad"),
+    }
+}
+
+priv fn decode_task_reply(reply: str) -> Result<A2aTask, str> {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(reply)
+    let root = match parsed {
+        .Ok(v) => v,
+        .Err(bad) => return .Err("invalid A2A response JSON: $bad"),
+    }
+    if root.get_view("error") is .Some(err_obj) {
+        let err_msg = match err_obj.get_view("message") {
+            .Some(v) => v.as_str() ?? "A2A error",
+            .None => "A2A error",
+        }
+        return .Err(err_msg)
+    }
+    let .Some(result) = root.get_view("result") else {
+        return .Err("A2A response missing result")
+    }
+    let raw = result.encode()
+    let decoded: Result<A2aTask, std.json.Bad> = try std.json.decode<A2aTask>(raw)
+    match decoded {
+        .Ok(task) => .Ok(task),
+        .Err(bad) => .Err("invalid A2A task payload: $bad"),
+    }
+}
+
+priv fn json_response(body: str) -> bloody.serve.Response {
+    bloody.serve.Response {
+        status: 200,
+        headers: [bloody.serve.Header { name: "content-type", value: "application/json" }],
+        body: body.clone(),
+    }
+}
+
+priv fn parse_id(val: std.json.Value) -> Option<RpcId> {
+    let .Some(id_view) = val.get_view("id") else { return .None }
+    if id_view.is_null() {
+        return .Some(.Null)
+    }
+    if id_view.as_str() is .Some(s) {
+        return .Some(.Text { value: s })
+    }
+    if id_view.as_i64() is .Some(n) {
+        return .Some(.Int { value: n })
+    }
+    if id_view.as_u64() is .Some(u) {
+        return .Some(.UInt { value: u })
+    }
+    if id_view.as_f64() is .Some(f) {
+        return .Some(.Float { value: f })
+    }
+    .Some(.Null)
+}
+
+priv fn write_id(mut w: std.json.Writer, id: RpcId) {
+    match id {
+        .Null => w.field_null("id"),
+        .Int { value } => w.field_i64("id", value),
+        .UInt { value } => w.field_u64("id", value),
+        .Float { value } => w.field_f64("id", value),
+        .Text { value } => w.field_str("id", value),
+    }
+}
+
+priv fn task_result_json(req_id: RpcId, encoded: str) -> str {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(encoded)
+    match parsed {
+        .Ok(task_val) => {
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("jsonrpc", "2.0")
+            write_id(mut w, req_id)
+            w.field<std.json.Value>("result", task_val)
+            w.end_object()
+            std.json.Writer.finish(move w)
+        },
+        .Err(bad) => rpc_error(req_id, -32603, "failed to encode task result: $bad"),
+    }
+}
+
+priv fn rpc_error(id: RpcId, code: i64, message: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    write_id(mut w, id)
+    w.key("error")
+    w.begin_object()
+    w.field_i64("code", code)
+    w.field_str("message", message)
+    w.end_object()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
