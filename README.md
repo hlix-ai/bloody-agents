@@ -23,6 +23,8 @@
   [Security](#security) ·
   [Docs](https://agents.hlix.ai/#docs) ·
   [Blood Stack](#part-of-the-hlix-open-source-blood-stack)
+  <br/>
+  ⭐ [Support us with a star on GitHub](https://github.com/hlix-ai/bloody-agents)
 </p>
 
 </div>
@@ -215,6 +217,9 @@ Blood is pre-alpha software and its native TLS implementation has not been audit
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+> [!TIP]
+> **Enjoying bloody-agents?** Support the project with a star on GitHub: [⭐ Star hlix-ai/bloody-agents](https://github.com/hlix-ai/bloody-agents). It helps other Blood developers discover it, and it genuinely helps us keep improving it.
 
 ## Part of the Hlix Open-Source Blood Stack
 
