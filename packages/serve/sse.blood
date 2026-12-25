@@ -1,0 +1,54 @@
+/// Server-Sent Events encoding as plain values.
+namespace bloody.serve
+
+@derive(Eq, Show, std.Json)
+pub struct SseEvent { pub event: str = "", pub data: str, pub id: str = "" }
+
+/// Encodes one SSE event with optional `id` and `event` fields and one `data:` line per newline.
+pub fn SseEvent.encode(ev: SseEvent) -> str {
+    let out = ""
+    if !ev.id.is_empty() {
+        out.push("id: ")
+        out.push(ev.id)
+        out.push("\n")
+    }
+    if !ev.event.is_empty() {
+        out.push("event: ")
+        out.push(ev.event)
+        out.push("\n")
+    }
+    let lines = ev.data.split("\n")
+    for line in lines {
+        out.push("data: ")
+        out.push(line)
+        out.push("\n")
+    }
+    out.push("\n")
+    out
+}
+
+/// Builds a `delta` text chunk event.
+pub fn sse_chunk(text: str) -> SseEvent {
+    SseEvent { event: "delta", data: text.clone() }
+}
+
+/// Builds a named SSE event whose `data` is the JSON encoding of `value`.
+pub fn sse_json<T: std.Json>(event: str, value: T) -> SseEvent {
+    SseEvent { event: event.clone(), data: std.json.encode(value) }
+}
+
+/// Builds an HTTP 200 `text/event-stream` response from encoded events.
+pub fn Response.sse(events: [SseEvent]) -> Response {
+    let body = ""
+    for ev in events {
+        body.push(ev.encode())
+    }
+    Response {
+        status: 200,
+        headers: [
+            Header { name: "content-type", value: "text/event-stream" },
+            Header { name: "cache-control", value: "no-cache" },
+        ],
+        body,
+    }
+}

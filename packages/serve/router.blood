@@ -1,0 +1,108 @@
+/// Plain-value HTTP routing for durable runs and SSE streams.
+namespace bloody.serve
+
+@derive(Eq, Show, std.Json)
+pub struct RunReply {
+    pub id: str,
+    pub status: str,
+    pub output: Option<str> = .None,
+    pub step: Option<str> = .None,
+    pub ask: Option<str> = .None,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct AnswerInput { pub step: str, pub value: str }
+
+@derive(std.Json)
+priv struct HealthReply { status: str }
+
+/// Saves a raw JSON literal as the answer to a waiting step. Returns false if already answered.
+pub fn answer_raw(id: str, step: str, json_value: str) -> bool needs { bloody.Storage } fails { bloody.Error } {
+    let val = try {
+        std.json.Value.parse(json_value)?
+    } catch {
+        bad => fail bloody.Error.Unreadable { step: step.clone(), why: "$bad" },
+    }
+    bloody.answer<std.json.Value>(id, step, val)?
+}
+
+/// Routes `GET /health`, `POST /runs/:id` and `POST /runs/:id/answer`.
+/// `on_run` returns `Result<str, bloody.Error>` because Blood closure types cannot name concrete `fails` sets.
+pub fn dispatch(req: Request, on_run: (str, str) -> Result<str, bloody.Error>) -> Response needs { bloody.Storage } {
+    if req.method == .GET {
+        if match_path("/health", req.path) is .Some(_) {
+            return Response.json(200, HealthReply { status: "ok" })
+        }
+    }
+    if req.method == .POST {
+        if match_path("/runs/:id", req.path) is .Some(params) {
+            let id = params.get_cloned("id") ?? ""
+            return run_response(id, on_run(id, req.body))
+        }
+        if match_path("/runs/:id/answer", req.path) is .Some(params) {
+            let id = params.get_cloned("id") ?? ""
+            return handle_answer(id, req.body)
+        }
+    }
+    Response.error(404, "not found")
+}
+
+/// Routes `POST /runs/:id/stream` (and `POST /runs/:id`) and encodes emitted events as SSE.
+pub fn dispatch_stream(req: Request, on_stream: (str, str, mut Vec<SseEvent>) -> Result<str, bloody.Error>) -> Response {
+    if req.method != .POST { return Response.error(404, "not found") }
+    let params = if match_path("/runs/:id/stream", req.path) is .Some(found) {
+        found
+    } else if match_path("/runs/:id", req.path) is .Some(found) {
+        found
+    } else {
+        return Response.error(404, "not found")
+    }
+    let id = params.get_cloned("id") ?? ""
+    let events: Vec<SseEvent> = []
+    let outcome = on_stream(id, req.body, mut events)
+    match outcome {
+        .Ok(output) => {
+            events.push(sse_json("done", RunReply { id: id.clone(), status: "done", output: .Some(output.clone()) }))
+        },
+        .Err(bloody.Error.Waiting { name, ask }) => {
+            events.push(sse_json("waiting", RunReply { id: id.clone(), status: "waiting", step: .Some(name.clone()), ask: .Some(ask.clone()) }))
+        },
+        .Err(err) => {
+            events.push(sse_json("error", ErrorBody { error: "$err" }))
+        },
+    }
+    Response.sse(events)
+}
+
+priv fn run_response(id: str, outcome: Result<str, bloody.Error>) -> Response {
+    match outcome {
+        .Ok(output) => Response.json(200, RunReply { id: id.clone(), status: "done", output: .Some(output.clone()) }),
+        .Err(bloody.Error.Waiting { name, ask }) => Response.json(202, RunReply { id: id.clone(), status: "waiting", step: .Some(name.clone()), ask: .Some(ask.clone()) }),
+        .Err(bloody.Error.Storage { error: bloody.Storage.Error.Busy }) => Response.error(409, "run is busy"),
+        .Err(bloody.Error.Storage { error: bloody.Storage.Error.Conflict }) => Response.error(409, "run conflict"),
+        .Err(err) => Response.error(500, "$err"),
+    }
+}
+
+priv fn handle_answer(id: str, body: str) -> Response needs { bloody.Storage } {
+    let input = try {
+        std.json.decode<AnswerInput>(body)?
+    } catch {
+        bad => return Response.error(400, "$bad"),
+    }
+    let val = try {
+        std.json.Value.parse(input.value)?
+    } catch {
+        bad => return Response.error(400, "invalid answer JSON: $bad"),
+    }
+    let outcome: Result<bool, bloody.Error> = try {
+        bloody.answer<std.json.Value>(id, input.step, val)?
+    }
+    match outcome {
+        .Ok(true) => Response.json(200, RunReply { id: id.clone(), status: "answered", step: .Some(input.step.clone()) }),
+        .Ok(false) => Response.error(409, "step already answered"),
+        .Err(bloody.Error.Storage { error: bloody.Storage.Error.Busy }) => Response.error(409, "run is busy"),
+        .Err(bloody.Error.Storage { error: bloody.Storage.Error.Conflict }) => Response.error(409, "run conflict"),
+        .Err(err) => Response.error(500, "$err"),
+    }
+}

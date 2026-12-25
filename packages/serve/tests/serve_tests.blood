@@ -1,0 +1,187 @@
+namespace bloody.serve
+
+@derive(Copy, Eq, Show, std.Json)
+priv struct PingPayload { count: u64 }
+
+test "health route returns ok JSON" {
+    provide { bloody.Storage.Memory } {
+        let resp = dispatch(Request { method: .GET, path: "/health" }) { _id, _body => .Ok("") }
+        assert resp.status == 200
+        assert resp.body == r#"{"status":"ok"}"#
+    }
+}
+
+test "match_path extracts params, strips query strings and rejects mismatches" {
+    let hit = match_path("/runs/:id/steps/:step", "/runs/r-42/steps/pay?dry=1")
+    assert hit is .Some(_)
+    if hit is .Some(params) {
+        assert params.get_cloned("id") == .Some("r-42")
+        assert params.get_cloned("step") == .Some("pay")
+    }
+    assert match_path("/runs/:id", "/runs/") is .None
+    assert match_path("/runs/:id", "/runs/r1/extra") is .None
+    assert match_path("/health", "/other") is .None
+    assert match_path("/health", "/health/") is .None
+}
+
+test "request header lookup is case-insensitive and json decodes body" {
+    let req = Request {
+        method: .POST,
+        path: "/ping",
+        headers: [Header { name: "Content-Type", value: "application/json" }],
+        body: r#"{"count":7}"#,
+    }
+    assert req.header("content-type") == .Some("application/json")
+    assert req.header("CONTENT-TYPE") == .Some("application/json")
+    assert req.header("x-missing") is .None
+    let parsed = req.json<PingPayload>()?
+    assert parsed == PingPayload { count: 7 }
+}
+
+test "SSE encoding handles id, event, multiline data and response headers" {
+    let ev = SseEvent { id: "9", event: "delta", data: "line one\nline two" }
+    assert ev.encode() == "id: 9\nevent: delta\ndata: line one\ndata: line two\n\n"
+    let chunk = sse_chunk("hi")
+    assert chunk.encode() == "event: delta\ndata: hi\n\n"
+    let resp = Response.sse([ev, chunk])
+    assert resp.status == 200
+    assert resp.headers == [
+        Header { name: "content-type", value: "text/event-stream" },
+        Header { name: "cache-control", value: "no-cache" },
+    ]
+    assert resp.body == "id: 9\nevent: delta\ndata: line one\ndata: line two\n\nevent: delta\ndata: hi\n\n"
+}
+
+test "dispatch drives waiting, answer, duplicate conflict and completion" {
+    provide { bloody.Storage.Memory } {
+        let first = dispatch(Request { method: .POST, path: "/runs/r1", body: "v1" }) { id, body =>
+            let out: Result<str, bloody.Error> = try {
+                bloody.run<str>(id) { r =>
+                    if r.wait_for<bool>("approve", "Ship it?")? {
+                        "shipped:$body"
+                    } else {
+                        "stopped"
+                    }
+                }?
+            }
+            out
+        }
+        assert first.status == 202
+        let first_reply = std.json.decode<RunReply>(first.body)?
+        assert first_reply == RunReply {
+            id: "r1",
+            status: "waiting",
+            step: .Some("approve"),
+            ask: .Some("Ship it?"),
+        }
+
+        let answered = dispatch(Request {
+            method: .POST,
+            path: "/runs/r1/answer",
+            body: r#"{"step":"approve","value":"true"}"#,
+        }) { _id, _body => .Ok("") }
+        assert answered.status == 200
+        let answered_reply = std.json.decode<RunReply>(answered.body)?
+        assert answered_reply == RunReply { id: "r1", status: "answered", step: .Some("approve") }
+
+        let dup = dispatch(Request {
+            method: .POST,
+            path: "/runs/r1/answer",
+            body: r#"{"step":"approve","value":"false"}"#,
+        }) { _id, _body => .Ok("") }
+        assert dup.status == 409
+
+        let done = dispatch(Request { method: .POST, path: "/runs/r1", body: "v1" }) { id, body =>
+            let out: Result<str, bloody.Error> = try {
+                bloody.run<str>(id) { r =>
+                    if r.wait_for<bool>("approve", "Ship it?")? {
+                        "shipped:$body"
+                    } else {
+                        "stopped"
+                    }
+                }?
+            }
+            out
+        }
+        assert done.status == 200
+        let done_reply = std.json.decode<RunReply>(done.body)?
+        assert done_reply == RunReply { id: "r1", status: "done", output: .Some("shipped:v1") }
+    }
+}
+
+test "answer_raw stores valid JSON once and rejects duplicates" {
+    provide { bloody.Storage.Memory } {
+        assert answer_raw("r-raw", "n", "42")?
+        assert !answer_raw("r-raw", "n", "99")?
+        let got = bloody.run<u64>("r-raw") { r => r.wait_for<u64>("n", "How many?")? }?
+        assert got == 42
+    }
+}
+
+test "dispatch returns 409 when storage reports busy" {
+    provide { bloody.Storage.Memory } {
+        let _ = bloody.Storage.open("r-busy")?
+        let resp = dispatch(Request { method: .POST, path: "/runs/r-busy" }) { id, _body =>
+            let out: Result<str, bloody.Error> = try {
+                bloody.run<str>(id) { r => r.step<str>("s") { "ok" }? }?
+            }
+            out
+        }
+        bloody.Storage.close("r-busy")
+        assert resp.status == 409
+    }
+}
+
+test "dispatch returns 400 on invalid answer JSON and 404 on unknown routes" {
+    provide { bloody.Storage.Memory } {
+        let bad_body = dispatch(Request {
+            method: .POST,
+            path: "/runs/r2/answer",
+            body: "not-json",
+        }) { _id, _body => .Ok("") }
+        assert bad_body.status == 400
+
+        let bad_value = dispatch(Request {
+            method: .POST,
+            path: "/runs/r2/answer",
+            body: r#"{"step":"approve","value":"nope"}"#,
+        }) { _id, _body => .Ok("") }
+        assert bad_value.status == 400
+
+        let missing = dispatch(Request { method: .GET, path: "/nope" }) { _id, _body => .Ok("") }
+        assert missing.status == 404
+    }
+}
+
+test "dispatch_stream emits delta and done, waiting on pause, and 404 on unknown route" {
+    provide { bloody.Storage.Memory } {
+        let done = dispatch_stream(Request { method: .POST, path: "/runs/s1/stream", body: "world" }) { id, body, mut events =>
+            events.push(sse_chunk("hello "))
+            events.push(sse_chunk(body))
+            let out: Result<str, bloody.Error> = try {
+                bloody.run<str>(id) { r => r.step<str>("greet") { "hello $body" }? }?
+            }
+            out
+        }
+        assert done.status == 200
+        let expected_done = sse_json("done", RunReply { id: "s1", status: "done", output: .Some("hello world") }).encode()
+        assert done.body == "event: delta\ndata: hello \n\nevent: delta\ndata: world\n\n$expected_done"
+
+        let paused = dispatch_stream(Request { method: .POST, path: "/runs/s2/stream" }) { id, _body, mut events =>
+            events.push(sse_chunk("checking"))
+            let out: Result<str, bloody.Error> = try {
+                bloody.run<str>(id) { r =>
+                    let _ = r.wait_for<bool>("ok", "Continue?")?
+                    "done"
+                }?
+            }
+            out
+        }
+        assert paused.status == 200
+        let expected_wait = sse_json("waiting", RunReply { id: "s2", status: "waiting", step: .Some("ok"), ask: .Some("Continue?") }).encode()
+        assert paused.body == "event: delta\ndata: checking\n\n$expected_wait"
+
+        let missing = dispatch_stream(Request { method: .GET, path: "/runs/s1/stream" }) { _id, _body, mut _events => .Ok("") }
+        assert missing.status == 404
+    }
+}
