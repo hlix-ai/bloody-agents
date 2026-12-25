@@ -1,0 +1,51 @@
+namespace bloody.agents
+
+@derive(Eq, Show, std.Json)
+priv struct SavedPref {
+    theme: str
+    limit: u64
+}
+
+test "Thread loads, appends, persists user and assistant messages across reloads" {
+    provide { bloody.Storage.Memory } {
+        let t = Thread.new("conv-1")
+        t.user("Hi there")?
+        t.assistant("Hello!")?
+        t.append(.User { text: "How are you?", files: [] })?
+        assert t.messages.len() == 3
+        let loaded = Thread.load("conv-1")?
+        assert loaded == t
+        let empty = Thread.load("conv-missing")?
+        assert empty.id == "conv-missing" && empty.messages.is_empty()
+    }
+}
+
+test "Window.apply enforces max_messages, max_chars and never starts on a Tools message" {
+    let msgs: Vec<ai.Message> = [
+        .User { text: "first", files: [] },
+        .Assistant { parts: [.ToolCall { id: "1", name: "Lookup", input: "{}" }] },
+        .Tools { results: [ai.ToolResult { id: "1", output: "ok" }] },
+        .Assistant { parts: [.Text { text: "done" }] },
+    ]
+    let by_count = Window { max_messages: 2 }.apply(msgs)
+    assert by_count == [.Assistant { parts: [.Text { text: "done" }] }]
+    let kept_pair = Window { max_messages: 3 }.apply(msgs)
+    assert kept_pair.len() == 3
+    assert kept_pair[0] == .Assistant { parts: [.ToolCall { id: "1", name: "Lookup", input: "{}" }] }
+    assert kept_pair[1] == .Tools { results: [ai.ToolResult { id: "1", output: "ok" }] }
+    let by_chars = Window { max_messages: 10, max_chars: 10 }.apply(msgs)
+    assert by_chars == [.Assistant { parts: [.Text { text: "done" }] }]
+    let t = Thread { id: "w", messages: msgs }
+    assert t.apply_window(Window { max_messages: 0 }).is_empty()
+}
+
+test "Notes.save and Notes.load persist and return the latest value" {
+    provide { bloody.Storage.Memory } {
+        let before = Notes.load<SavedPref>("user-1")?
+        assert before.is_none()
+        Notes.save("user-1", SavedPref { theme: "light", limit: 10 })?
+        Notes.save("user-1", SavedPref { theme: "dark", limit: 25 })?
+        let after = Notes.load<SavedPref>("user-1")?
+        assert after == .Some(SavedPref { theme: "dark", limit: 25 })
+    }
+}

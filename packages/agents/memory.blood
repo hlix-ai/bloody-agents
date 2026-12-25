@@ -1,0 +1,143 @@
+/// Conversation threads, sliding windows and durable notes backed by `bloody.Storage`.
+namespace bloody.agents
+
+/// A durable conversation history stored in an append-only log under `@thread/<id>`.
+@derive(Eq, Show, std.Json)
+pub struct Thread { pub id: str, pub messages: Vec<ai.Message> = [] }
+
+/// Limits how many recent messages are sent to a model while keeping tool call/result pairs intact.
+@derive(Copy, Eq, Show)
+pub struct Window { pub max_messages: u64 = 20, pub max_chars: u64 = 0 }
+
+/// Durable key-value notes backed by append-only logs under `@notes/<id>`.
+@derive(Copy, Eq, Show)
+pub struct Notes {}
+
+pub fn Thread.new(id: str) -> Thread {
+    Thread { id: id.clone() }
+}
+
+/// Loads every message saved for thread `id`.
+pub fn Thread.load(id: str) -> Thread needs { bloody.Storage } fails { bloody.Error } {
+    let lines = read_log("@thread/$id")?
+    let messages: Vec<ai.Message> = []
+    let i: u64 = 0
+    for line in lines {
+        let msg = try { std.json.decode<ai.Message>(line)? } catch {
+            bad => fail bloody.Error.Unreadable { step: "msg/$i", why: "$bad" },
+        }
+        messages.push(msg)
+        i += 1
+    }
+    Thread { id: id.clone(), messages }
+}
+
+/// Appends `msg` to the thread's log and in-memory message list.
+pub fn Thread.append(mut t: Thread, move msg: ai.Message) needs { bloody.Storage } fails { bloody.Error } {
+    let entry = std.json.encode(msg)
+    append_log("@thread/${t.id}", entry)?
+    t.messages.push(move msg)
+}
+
+/// Appends a user message with plain text.
+pub fn Thread.user(mut t: Thread, text: str) needs { bloody.Storage } fails { bloody.Error } {
+    t.append(.User { text: text.clone(), files: [] })?
+}
+
+/// Appends an assistant message with plain text.
+pub fn Thread.assistant(mut t: Thread, text: str) needs { bloody.Storage } fails { bloody.Error } {
+    t.append(.Assistant { parts: [.Text { text: text.clone() }] })?
+}
+
+/// Keeps the most recent messages fitting `w`, never starting on an orphaned `.Tools` message.
+pub fn Window.apply(w: Window, messages: [ai.Message]) -> Vec<ai.Message> {
+    if messages.is_empty() || w.max_messages == 0 { return [] }
+    let start = messages.len()
+    let kept: u64 = 0
+    let used: u64 = 0
+    loop {
+        if start == 0 || kept >= w.max_messages { break }
+        let idx = start - 1
+        let cost = message_chars(messages[idx])
+        if w.max_chars > 0 && used + cost > w.max_chars { break }
+        used += cost
+        kept += 1
+        start = idx
+    }
+    loop {
+        if start >= messages.len() { break }
+        if messages[start] is .Tools { .. } {
+            start += 1
+        } else {
+            break
+        }
+    }
+    let out: Vec<ai.Message> = []
+    for i in start..messages.len() {
+        out.push(messages[i].clone())
+    }
+    out
+}
+
+pub fn Thread.apply_window(t: Thread, w: Window) -> Vec<ai.Message> {
+    w.apply(t.messages)
+}
+
+/// Reads the latest saved value for note `id`, or `.None` if no value has been saved.
+pub fn Notes.load<T: std.Json>(id: str) -> Option<T> needs { bloody.Storage } fails { bloody.Error } {
+    let log = "@notes/$id"
+    let lines = read_log(log)?
+    if lines.is_empty() { return .None }
+    let last = lines[lines.len() - 1]
+    try { .Some(std.json.decode<T>(last)?) } catch {
+        bad => fail bloody.Error.Unreadable { step: log, why: "$bad" },
+    }
+}
+
+/// Appends a new JSON-encoded value to note `id`.
+pub fn Notes.save<T: std.Json>(id: str, value: T) needs { bloody.Storage } fails { bloody.Error } {
+    append_log("@notes/$id", std.json.encode(value))?
+}
+
+priv fn read_log(log: str) -> Vec<str> needs { bloody.Storage } fails { bloody.Error } {
+    let lines = try { bloody.Storage.open(log)? } catch { error => fail bloody.Error.Storage { error } }
+    bloody.Storage.close(log)
+    lines
+}
+
+priv fn append_log(log: str, entry: str) needs { bloody.Storage } fails { bloody.Error } {
+    let existing = try { bloody.Storage.open(log)? } catch { error => fail bloody.Error.Storage { error } }
+    let at = existing.len()
+    let err: Option<bloody.Storage.Error> = try {
+        bloody.Storage.append(log, at, entry)?
+        .None
+    } catch {
+        error => .Some(error),
+    }
+    bloody.Storage.close(log)
+    if err is .Some(error) { fail bloody.Error.Storage { error } }
+}
+
+priv fn message_chars(msg: ai.Message) -> u64 {
+    match msg {
+        .User { text, .. } => text.len(),
+        .Assistant { parts } => {
+            let total: u64 = 0
+            for part in parts {
+                match part {
+                    .Text { text } => total += text.len(),
+                    .Sealed { block } => total += block.len(),
+                    .ToolCall { name, input: call_input, .. } => total += name.len() + call_input.len(),
+                }
+            }
+            total
+        },
+        .Tools { results } => {
+            let total: u64 = 0
+            for result in results {
+                total += result.output.len()
+            }
+            total
+        },
+    }
+}

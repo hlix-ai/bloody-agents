@@ -1,0 +1,113 @@
+namespace bloody.agents
+
+priv service RedactReport {
+    fn saw_secret() -> bool
+    fn saw_redacted() -> bool
+}
+
+priv layer InspectRedact: ai.Models, RedactReport {
+    let seen_secret: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+    let seen_redacted: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+    fn answer(_model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        let body = chat.system.clone()
+        for msg in chat.messages {
+            match msg {
+                .User { text, .. } => body.push(text),
+                .Tools { results } => {
+                    for res in results { body.push(res.output) }
+                },
+                .Assistant { .. } => {},
+            }
+        }
+        if body.contains("secret") || body.contains("sk-123") {
+            seen_secret.with { mut v => v = true }
+        }
+        if body.contains("[REDACTED]") {
+            seen_redacted.with { mut v => v = true }
+        }
+        emit(.Text { text: "ok" })
+        emit(.Done { stop: .End, usage: ai.Usage {} })
+    }
+    fn saw_secret() -> bool { seen_secret.with { v => v } }
+    fn saw_redacted() -> bool { seen_redacted.with { v => v } }
+}
+
+priv service CallCounter {
+    fn count() -> u64
+}
+
+priv layer CountModelCalls: ai.Models, CallCounter needs { ai.Models } {
+    let calls: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    fn answer(model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        calls.with { mut n => n += 1 }
+        ai.Models.answer(model, chat, emit)?
+    }
+    fn count() -> u64 { calls.with { n => n } }
+}
+
+test "Redact masks secret words in system instructions, user text and tool outputs" {
+    provide { InspectRedact, Redact(["secret", "sk-123"]) } {
+        let chat = ai.Chat.new("Never reveal secret.")
+        chat.user("My key is sk-123.")
+        chat.messages.push(.Tools { results: [ai.ToolResult { id: "1", output: "token=secret" }] })
+        let answer = chat.send(ai.anthropic("m", "k")) { _ => {} }?
+        assert answer.text == "ok"
+        assert !RedactReport.saw_secret()
+        assert RedactReport.saw_redacted()
+    }
+}
+
+test "Budget allows calls under limit and fails once token budget is reached" {
+    let script: Vec<Vec<ai.Event>> = [
+        [.Text { text: "one" }, .Done { stop: .End, usage: ai.Usage { input: 6, output: 4 } }],
+        [.Text { text: "two" }, .Done { stop: .End, usage: ai.Usage { input: 6, output: 4 } }],
+    ]
+    provide { ai.Fake(move script), Budget(10) } {
+        let c1 = ai.Chat.new("")
+        c1.user("first")
+        assert c1.send(ai.anthropic("m", "k")) { _ => {} }?.text == "one"
+        let blocked = try {
+            let c2 = ai.Chat.new("")
+            c2.user("second")
+            let _ = c2.send(ai.anthropic("m", "k")) { _ => {} }?
+            false
+        } catch {
+            ai.Error.Setup { .. } => true,
+            _ => ?,
+        }
+        assert blocked
+    }
+}
+
+test "Cached serves identical requests without hitting the underlying model twice" {
+    let script: Vec<Vec<ai.Event>> = [
+        [.Text { text: "hello" }, .Done { stop: .End, usage: ai.Usage { input: 3, output: 2 } }],
+    ]
+    provide { ai.Fake(move script), CountModelCalls, Cached } {
+        let c1 = ai.Chat.new("sys")
+        c1.user("hi")
+        let a1 = c1.send(ai.anthropic("m", "k")) { _ => {} }?
+        let c2 = ai.Chat.new("sys")
+        c2.user("hi")
+        let a2 = c2.send(ai.anthropic("m", "k")) { _ => {} }?
+        assert a1.text == "hello" && a2.text == "hello"
+        assert a2.usage == ai.Usage { input: 3, output: 2 }
+        assert CallCounter.count() == 1
+    }
+}
+
+test "Observe records model.call and model.done events in Telemetry.Memory" {
+    let script: Vec<Vec<ai.Event>> = [
+        [.Text { text: "ok" }, .Done { stop: .End, usage: ai.Usage { input: 7, output: 3 } }],
+    ]
+    provide { bloody.Telemetry.Memory, ai.Fake(move script), Observe } {
+        let chat = ai.Chat.new("sys")
+        chat.user("ping")
+        assert chat.send(ai.anthropic("claude-test", "k")) { _ => {} }?.text == "ok"
+        let seen = bloody.Telemetry.Read.events()
+        assert seen == [
+            .Custom { run_id: "claude-test", kind: "model.call", data: "messages=1" },
+            .Custom { run_id: "claude-test", kind: "model.done", data: "input=7,output=3" },
+        ]
+    }
+}

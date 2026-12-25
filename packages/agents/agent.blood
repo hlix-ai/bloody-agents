@@ -1,0 +1,271 @@
+/// An agent: a durable run where the model picks each next step.
+namespace bloody.agents
+
+/// Plain configuration for an agent, safe to save, pass around and test.
+@derive(Eq, Show, std.Json)
+pub struct Agent {
+    pub name: str
+    pub instructions: str
+    pub max_steps: u64 = 20
+    pub max_tokens: Option<u64> = .None
+    pub effort: Option<ai.Effort> = .None
+    pub web_search: bool = false
+}
+
+/// The final text, accumulated token usage and turn count of an agent run.
+@derive(Eq, Show, std.Json)
+pub struct Reply {
+    pub text: str
+    pub usage: ai.Usage = ai.Usage {}
+    pub steps: u64 = 0
+}
+
+@derive(Eq, Show, std.Json)
+priv struct SavedTurn {
+    parts: Vec<ai.Part>
+    usage: ai.Usage = ai.Usage {}
+}
+
+/// Asks the model once without tools and saves its answer as a single step.
+pub fn Agent.ask(agent: Agent, r: bloody.Run, model: ai.Model, input: str) -> str
+    needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error } {
+    let chat = build_chat(agent, [])
+    chat.user(input)
+    let turn = load_or_send(r, "${agent.name}/0", mut chat, model) { _ => {} }?
+    reply_from_parts(turn.parts, turn.usage, 1).text
+}
+
+/// Asks the model and runs its tools until it is done. Each answer and tool result is a saved step.
+pub fn Agent.generate<T: ai.Toolset + std.Json>(
+    agent: Agent,
+    r: bloody.Run,
+    model: ai.Model,
+    input: str,
+    handle: (move T) -> ai.Output fails E,
+) -> str needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error, E } {
+    agent.stream<T>(r, model, input, { _ => {} }, handle)?.text
+}
+
+/// Like `generate`, passing each streamed `ai.Event` to `emit` and returning the full `Reply`.
+pub fn Agent.stream<T: ai.Toolset + std.Json>(
+    agent: Agent,
+    r: bloody.Run,
+    model: ai.Model,
+    input: str,
+    emit: |ai.Event|,
+    handle: (move T) -> ai.Output fails E,
+) -> Reply needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error, E } {
+    let chat = build_chat(agent, ai.tools_of<T>())
+    chat.user(input)
+    run_agent_turns<T>(agent, r, mut chat, model, emit, handle)?
+}
+
+/// Runs uncached tool calls from a turn in parallel, then saves each result in call order.
+pub fn Agent.generate_parallel<T: ai.Toolset + std.Json>(
+    agent: Agent,
+    r: bloody.Run,
+    model: ai.Model,
+    input: str,
+    emit: |ai.Event|,
+    handle: |T| -> ai.Output from {},
+) -> Reply needs { bloody.Storage, ai.Models, std.tasks.Tasks } fails { bloody.Error, ai.Error } {
+    let chat = build_chat(agent, ai.tools_of<T>())
+    chat.user(input)
+    let total_usage = ai.Usage {}
+    for turn in 0..agent.max_steps {
+        let asked = "${agent.name}/$turn"
+        let saved_turn = load_or_send(r, asked, mut chat, model, emit)?
+        total_usage.add(saved_turn.usage)
+        let calls: Vec<ai.Call> = []
+        for part in saved_turn.parts {
+            let .ToolCall { id, name, input: call_input } = part else { continue }
+            calls.push(ai.Call { id: id.clone(), name: name.clone(), input: call_input.clone() })
+        }
+        if calls.is_empty() {
+            return reply_from_parts(saved_turn.parts, total_usage, turn + 1)
+        }
+        let cached: Vec<Option<ai.ToolResult>> = []
+        let missing_calls: Vec<ai.Call> = []
+        let tools: Vec<T> = []
+        let wrong: Vec<Option<ai.Output>> = []
+        for call in calls {
+            let step = "$asked/${call.id}"
+            match r.saved<ai.ToolResult>(step)? {
+                .Some(done) => cached.push(.Some(done)),
+                .None => {
+                    cached.push(.None)
+                    let read: Result<T, std.json.Bad> = try ai.tool_call<T>(call.name, call.input)
+                    match move read {
+                        .Ok(tool) => {
+                            tools.push(tool)
+                            wrong.push(.None)
+                        },
+                        .Err(bad) => wrong.push(.Some(invalid_tool_output(call, bad))),
+                    }
+                    missing_calls.push(call.clone())
+                },
+            }
+        }
+        let computed: Vec<ai.Output> = if tools.is_empty() { [] } else { std.tasks.par_map(tools, handle) }
+        let results: Vec<ai.ToolResult> = []
+        let miss_idx: u64 = 0
+        let comp_idx: u64 = 0
+        for slot in move cached {
+            match move slot {
+                .Some(done) => results.push(done),
+                .None => {
+                    let call = missing_calls[miss_idx]
+                    let out = match std.mem.replace<Option<ai.Output>>(mut wrong[miss_idx], .None) {
+                        .Some(bad_out) => bad_out,
+                        .None => {
+                            let val = std.mem.replace<ai.Output>(mut computed[comp_idx], ai.Output {})
+                            comp_idx += 1
+                            val
+                        },
+                    }
+                    let made = ai.ToolResult { id: call.id.clone(), output: out.text, failed: out.failed, files: out.files }
+                    r.save("$asked/${call.id}", made)?
+                    results.push(made)
+                    miss_idx += 1
+                },
+            }
+        }
+        chat.messages.push(.Tools { results })
+    }
+    fail ai.Error.TooManySteps
+}
+
+/// Asks the model for a structured value of type `O` and saves it as a single step.
+pub fn Agent.generate_object<O: ai.Schema + std.Json>(
+    agent: Agent,
+    r: bloody.Run,
+    model: ai.Model,
+    input: str,
+) -> O needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error } {
+    let step = "${agent.name}/object"
+    if r.saved<O>(step)? is .Some(value) { return value }
+    let chat = build_chat(agent, [])
+    chat.user(input)
+    let made = chat.ask<O>(model)?
+    r.save(step, made)?
+    made
+}
+
+/// Runs the agent seeded from `thread`, appending the user prompt and final answer once per run.
+pub fn Agent.generate_in<T: ai.Toolset + std.Json>(
+    agent: Agent,
+    r: bloody.Run,
+    mut thread: Thread,
+    model: ai.Model,
+    input: str,
+    handle: (move T) -> ai.Output fails E,
+) -> str needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error, E } {
+    agent.stream_in<T>(r, mut thread, model, input, { _ => {} }, handle)?.text
+}
+
+/// Like `generate_in`, passing each streamed `ai.Event` to `emit` and returning the full `Reply`.
+pub fn Agent.stream_in<T: ai.Toolset + std.Json>(
+    agent: Agent,
+    r: bloody.Run,
+    mut thread: Thread,
+    model: ai.Model,
+    input: str,
+    emit: |ai.Event|,
+    handle: (move T) -> ai.Output fails E,
+) -> Reply needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error, E } {
+    let chat = build_chat(agent, ai.tools_of<T>())
+    let user_msg = ai.Message.User { text: input.clone(), files: [] }
+    if r.saved<bool>("${agent.name}/thread_user")? is .None {
+        thread.append(user_msg.clone())?
+        r.save("${agent.name}/thread_user", true)?
+    }
+    chat.messages = thread.messages.clone()
+    if chat.messages.is_empty() || chat.messages[chat.messages.len() - 1] != user_msg {
+        chat.messages.push(user_msg)
+    }
+    let reply = run_agent_turns<T>(agent, r, mut chat, model, emit, handle)?
+    if r.saved<bool>("${agent.name}/thread_assistant")? is .None {
+        thread.assistant(reply.text)?
+        r.save("${agent.name}/thread_assistant", true)?
+    }
+    reply
+}
+
+priv fn run_agent_turns<T: ai.Toolset + std.Json>(
+    agent: Agent,
+    r: bloody.Run,
+    mut chat: ai.Chat,
+    model: ai.Model,
+    emit: |ai.Event|,
+    handle: (move T) -> ai.Output fails E,
+) -> Reply needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error, E } {
+    let total_usage = ai.Usage {}
+    for turn in 0..agent.max_steps {
+        let asked = "${agent.name}/$turn"
+        let saved_turn = load_or_send(r, asked, mut chat, model, emit)?
+        total_usage.add(saved_turn.usage)
+        let results: Vec<ai.ToolResult> = []
+        for part in saved_turn.parts {
+            let .ToolCall { id, name, input: call_input } = part else { continue }
+            let step = "$asked/$id"
+            if r.saved<ai.ToolResult>(step)? is .Some(done) {
+                results.push(done)
+                continue
+            }
+            let call = ai.Call { id: id.clone(), name: name.clone(), input: call_input.clone() }
+            let out = call.handle<T>(handle)?
+            let made = ai.ToolResult { id: id.clone(), output: out.text, failed: out.failed, files: out.files }
+            r.save(step, made)?
+            results.push(made)
+        }
+        if results.is_empty() {
+            return reply_from_parts(saved_turn.parts, total_usage, turn + 1)
+        }
+        chat.messages.push(.Tools { results })
+    }
+    fail ai.Error.TooManySteps
+}
+
+priv fn load_or_send(
+    r: bloody.Run,
+    asked: str,
+    mut chat: ai.Chat,
+    model: ai.Model,
+    emit: |ai.Event|,
+) -> SavedTurn needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error } {
+    match r.saved<SavedTurn>(asked)? {
+        .Some(saved_turn) => {
+            chat.messages.push(.Assistant { parts: saved_turn.parts.clone() })
+            saved_turn
+        },
+        .None => {
+            let answer = chat.send(model, emit)?
+            let made = SavedTurn { parts: answer.parts, usage: answer.usage }
+            r.save(asked, made)?
+            made
+        },
+    }
+}
+
+priv fn build_chat(agent: Agent, tools: Vec<ai.ToolSpec>) -> ai.Chat {
+    ai.Chat {
+        system: agent.instructions.clone(),
+        tools: tools.clone(),
+        max_tokens: agent.max_tokens,
+        effort: agent.effort,
+        web_search: agent.web_search,
+        max_steps: agent.max_steps,
+    }
+}
+
+priv fn reply_from_parts(parts: Vec<ai.Part>, usage: ai.Usage, steps: u64) -> Reply {
+    let said = ""
+    for part in parts {
+        if part is .Text { text } { said.push(text) }
+    }
+    Reply { text: said, usage, steps }
+}
+
+priv fn invalid_tool_output(call: ai.Call, bad: std.json.Bad) -> ai.Output {
+    ai.Output { failed: true, text: "No tool `${call.name}` takes this input. Check the name and the schema. ($bad)" }
+}

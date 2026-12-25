@@ -1,0 +1,87 @@
+/// The examples from ARCHITECTURE.md.
+namespace bloody.agents
+
+@derive(Copy, Eq, Show, std.Json)
+priv struct DocOrder { cents: u64 }
+
+@derive(Eq, Show, std.Json)
+priv enum DocReceipt { Paid { cents: u64, key: str }, Refused }
+
+@derive(Copy, std.Json, ai.Toolset)
+priv enum DocTool {
+    /// Look up an order.
+    Order { id: u64 },
+}
+
+priv fn DocReceipt.refused() -> DocReceipt { .Refused }
+
+priv fn doc_load_order(id: u64) -> DocOrder fails { ai.Error } {
+    if id == 0 { fail ai.Error.Interrupted } else { DocOrder { cents: id * 100 } }
+}
+
+priv fn doc_pay(order: DocOrder, key: str) -> DocReceipt fails { ai.Error } {
+    if order.cents == 0 { fail ai.Error.Interrupted } else { .Paid { cents: order.cents, key: key.clone() } }
+}
+
+priv fn doc_refund_42() -> DocReceipt needs { bloody.Storage } fails { bloody.Error, ai.Error } {
+    let receipt = bloody.run<DocReceipt>("refund-42") { r =>
+        let order = r.step<DocOrder>("load") { doc_load_order(42)? }?
+        if r.wait_for<bool>("approve", "Pay back ${order.cents} cents?")? {
+            r.step<DocReceipt>("pay") { doc_pay(order, r.key("pay"))? }?
+        } else {
+            DocReceipt.refused()
+        }
+    }?
+    receipt
+}
+
+test "the first example in the architecture" {
+    provide { bloody.Storage.Memory } {
+        assert (try {
+            let _ = doc_refund_42()?
+            ""
+        } catch {
+            bloody.Error.Waiting { ask, .. } => ask,
+            _ => ?,
+        }) == "Pay back 4200 cents?"
+        assert bloody.answer("refund-42", "approve", true)?
+        assert doc_refund_42()? == .Paid { cents: 4200, key: "refund-42/pay" }
+    }
+}
+
+test "a run can stop early, loop and pick a path" {
+    provide { bloody.Storage.Memory } {
+        let sum = bloody.run<u64>("early") { r =>
+            let sum: u64 = 0
+            let i: u64 = 0
+            loop {
+                if i == 3 { break }
+                sum += r.step<u64>("add/$i") { i }?
+                i += 1
+            }
+            if sum == 3 { return sum }
+            99
+        }?
+        assert sum == 3
+    }
+}
+
+test "an agent that never stops is stopped" {
+    let script: Vec<Vec<ai.Event>> = []
+    for i in 0..5 {
+        script.push([.ToolCall { id: "$i", name: "Order", input: r#"{"id":7}"# }, .Done { stop: .ToolCalls, usage: ai.Usage {} }])
+    }
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let busy = Agent { name: "busy", instructions: "", max_steps: 3 }
+        let stopped = try {
+            let _ = bloody.run<str>("busy") { r =>
+                busy.generate<DocTool>(r, ai.anthropic("m", "k"), "go") { move _ => ai.Output { text: "again" } }?
+            }?
+            false
+        } catch {
+            ai.Error.TooManySteps => true,
+            _ => ?,
+        }
+        assert stopped
+    }
+}

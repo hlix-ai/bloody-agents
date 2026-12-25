@@ -1,0 +1,58 @@
+namespace bloody.agents
+
+@derive(std.Json, ai.Toolset)
+priv enum ScoreTool {
+    /// Echo text back.
+    Echo { text: str },
+}
+
+test "deterministic scorers return expected scores" {
+    assert Score.exact("  hello ", "hello") == 1.0
+    assert Score.exact("hello", "world") == 0.0
+    assert Score.contains("order refunded", "refunded") == 1.0
+    assert Score.contains("order pending", "refunded") == 0.0
+    assert Score.contains_all("alpha beta gamma", ["alpha", "gamma", "delta"]) > 0.66
+    assert Score.contains_all("alpha", []) == 1.0
+    assert Score.length("hello", 2, 10) == 1.0
+    assert Score.length("hello", 6, 10) == 0.0
+    assert Score.length("hello", 2, 0) == 1.0
+    assert Score.json_valid(r#"{"ok":true}"#) == 1.0
+    assert Score.json_valid("not json") == 0.0
+    assert Score.average([1.0, 0.5, 0.0]) == 0.5
+    assert Score.average([]) == 0.0
+}
+
+test "Score.judge calls the model and clamps scores into 0.0..=1.0" {
+    let high_script: Vec<Vec<ai.Event>> = [
+        [.Text { text: r#"{"score":1.4,"reason":"exceeded"}"# }, .Done { stop: .End, usage: ai.Usage {} }],
+    ]
+    provide { ai.Fake(move high_script) } {
+        let high = Score.judge(ai.anthropic("m", "k"), "2+2?", "4", "Must be 4.")?
+        assert high == Verdict { score: 1.0, reason: "exceeded" }
+    }
+    let low_script: Vec<Vec<ai.Event>> = [
+        [.Text { text: r#"{"score":-0.2,"reason":"too low"}"# }, .Done { stop: .End, usage: ai.Usage {} }],
+    ]
+    provide { ai.Fake(move low_script) } {
+        let low = Score.judge(ai.anthropic("m", "k"), "2+2?", "9", "Must be 4.")?
+        assert low == Verdict { score: 0.0, reason: "too low" }
+    }
+}
+
+test "multi-turn thread output can be scored deterministically" {
+    let script: Vec<Vec<ai.Event>> = [
+        [.Text { text: "Refunded order 42." }, .Done { stop: .End, usage: ai.Usage {} }],
+    ]
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let helper = Agent { name: "score-agent", instructions: "Confirm refund." }
+        let t = Thread.new("eval-1")
+        let reply = bloody.run<str>("eval-run-1") { r =>
+            helper.generate_in<ScoreTool>(r, mut t, ai.anthropic("m", "k"), "Refund 42") { move tool =>
+                match tool { .Echo { text } => ai.Output { text } }
+            }?
+        }?
+        let loaded = Thread.load("eval-1")?
+        assert loaded.messages.len() == 2
+        assert Score.contains_all(reply, ["Refunded", "42"]) == 1.0
+    }
+}

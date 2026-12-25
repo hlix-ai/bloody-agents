@@ -1,0 +1,39 @@
+namespace bloody.agents
+
+@derive(Copy, std.Json, ai.Toolset)
+priv enum CrashTool {
+    /// Look up an order price.
+    Order { id: u64 },
+}
+
+test "a machine that dies after any save does not change how the agent ends" {
+    for dies_after in 0..5 {
+        let script: Vec<Vec<ai.Event>> = []
+        for _ in 0..2 {
+            script.push([.ToolCall { id: "a", name: "Order", input: r#"{"id":7}"# }, .Done { stop: .ToolCalls, usage: ai.Usage {} }])
+            if dies_after > 0 && script.len() == 1 { break }
+        }
+        for _ in 0..2 {
+            script.push([.Text { text: "It costs 500." }, .Done { stop: .End, usage: ai.Usage {} }])
+        }
+        provide { bloody.Storage.Memory, ai.Fake(move script) } {
+            let first = try {
+                provide { bloody.testkit.DieAfter(dies_after) } { crash_order()? }
+            } catch {
+                bloody.Error.Storage { error: bloody.Storage.Error.Failed { .. } } => "died",
+                _ => ?,
+            }
+            assert first == (if dies_after < 3 { "died" } else { "It costs 500." })
+            assert crash_order()? == "It costs 500."
+        }
+    }
+}
+
+priv fn crash_order() -> str needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error } {
+    let support = Agent { name: "support", instructions: "You help customers." }
+    bloody.run<str>("r") { r =>
+        support.generate<CrashTool>(r, ai.anthropic("m", "k"), "What does order 7 cost?") { move _ =>
+            ai.Output { text: "500" }
+        }?
+    }?
+}
