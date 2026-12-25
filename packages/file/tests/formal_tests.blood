@@ -1,0 +1,257 @@
+/// Exhaustive Storage model conformance check for `bloody.file.Files` on `std.sys.MemFs`.
+namespace bloody.file
+
+@derive(Eq, Hash, Copy, Show)
+priv enum FmFileOutcome {
+    Init,
+    OkOpen { len: u8 },
+    OkAppend,
+    OkClose,
+    Busy,
+    Conflict,
+}
+
+@derive(Eq, Hash, Copy)
+priv struct FmFileLog {
+    locked: bool,
+    len: u8,
+}
+
+@derive(Eq, Hash, Copy)
+priv struct FmFileState {
+    a: FmFileLog,
+    b: FmFileLog,
+    last: FmFileOutcome,
+}
+
+@derive(Eq, Hash, Copy, Show)
+priv enum FmFileAct {
+    OpenA,
+    OpenB,
+    AppendA { at: u8 },
+    AppendB { at: u8 },
+    CloseA,
+    CloseB,
+}
+
+@derive(Copy)
+priv struct FmFileModel {}
+
+priv fn fm_file_step(s: FmFileState, a: FmFileAct) -> Option<FmFileState> {
+    let n = s
+    match a {
+        .OpenA => {
+            if s.a.locked {
+                n.last = .Busy
+            } else {
+                n.a.locked = true
+                n.last = .OkOpen { len: s.a.len }
+            }
+        },
+        .OpenB => {
+            if s.b.locked {
+                n.last = .Busy
+            } else {
+                n.b.locked = true
+                n.last = .OkOpen { len: s.b.len }
+            }
+        },
+        .AppendA { at } => {
+            if !s.a.locked { return .None }
+            if at == s.a.len {
+                if s.a.len >= 2u8 { return .None }
+                n.a.len += 1u8
+                n.last = .OkAppend
+            } else {
+                n.last = .Conflict
+            }
+        },
+        .AppendB { at } => {
+            if !s.b.locked { return .None }
+            if at == s.b.len {
+                if s.b.len >= 2u8 { return .None }
+                n.b.len += 1u8
+                n.last = .OkAppend
+            } else {
+                n.last = .Conflict
+            }
+        },
+        .CloseA => {
+            if !s.a.locked { return .None }
+            n.a.locked = false
+            n.last = .OkClose
+        },
+        .CloseB => {
+            if !s.b.locked { return .None }
+            n.b.locked = false
+            n.last = .OkClose
+        },
+    }
+    .Some(n)
+}
+
+priv fn fm_file_legal_actions(s: FmFileState) -> Vec<FmFileAct> {
+    let out: Vec<FmFileAct> = []
+    let all: [FmFileAct; 10] = [
+        .OpenA,
+        .OpenB,
+        .AppendA { at: 0u8 },
+        .AppendA { at: 1u8 },
+        .AppendA { at: 2u8 },
+        .AppendB { at: 0u8 },
+        .AppendB { at: 1u8 },
+        .AppendB { at: 2u8 },
+        .CloseA,
+        .CloseB,
+    ]
+    for i in 0..10 {
+        if fm_file_step(s, all[i]) is .Some(_) {
+            out.push(all[i])
+        }
+    }
+    out
+}
+
+impl verify.Model<FmFileState, FmFileAct> for FmFileModel {
+    fn init(_m: Self, mut out: Vec<FmFileState>) {
+        out.push(FmFileState {
+            a: FmFileLog { locked: false, len: 0u8 },
+            b: FmFileLog { locked: false, len: 0u8 },
+            last: .Init,
+        })
+    }
+    fn actions(_m: Self, s: FmFileState, mut out: Vec<FmFileAct>) {
+        for act in fm_file_legal_actions(s) {
+            out.push(act)
+        }
+    }
+    fn step(_m: Self, s: FmFileState, a: FmFileAct) -> Option<FmFileState> {
+        fm_file_step(s, a)
+    }
+    fn check(_m: Self, s: FmFileState, mut broken: Vec<verify.FailureId>) {
+        if s.a.len > 2u8 || s.b.len > 2u8 {
+            broken.push(verify.FailureId.invariant("len", .Custom("exceeded-bound")))
+        }
+    }
+}
+
+priv fn fm_replay_files_edge(ops: [FmFileAct], edge_id: u64) -> FmFileState needs { bloody.Storage } {
+    let log_a = "../escape/a-$edge_id"
+    let log_b = "nested/b-$edge_id"
+    let a_locked = false
+    let b_locked = false
+    let a_len: u8 = 0u8
+    let b_len: u8 = 0u8
+    let last: FmFileOutcome = .Init
+    for op in ops {
+        match op {
+            .OpenA => {
+                let res: Result<Vec<str>, bloody.Storage.Error> = try bloody.Storage.open(log_a)
+                match res {
+                    .Ok(lines) => {
+                        a_locked = true
+                        a_len = lines.len().to_u8()
+                        last = .OkOpen { len: a_len }
+                    },
+                    .Err(bloody.Storage.Error.Busy) => { last = .Busy },
+                    .Err(_) => { last = .Conflict },
+                }
+            },
+            .OpenB => {
+                let res: Result<Vec<str>, bloody.Storage.Error> = try bloody.Storage.open(log_b)
+                match res {
+                    .Ok(lines) => {
+                        b_locked = true
+                        b_len = lines.len().to_u8()
+                        last = .OkOpen { len: b_len }
+                    },
+                    .Err(bloody.Storage.Error.Busy) => { last = .Busy },
+                    .Err(_) => { last = .Conflict },
+                }
+            },
+            .AppendA { at } => {
+                let res: Result<(), bloody.Storage.Error> = try bloody.Storage.append(log_a, at.to_u64(), "entry-$at")
+                match res {
+                    .Ok(_) => {
+                        a_len += 1u8
+                        last = .OkAppend
+                    },
+                    .Err(bloody.Storage.Error.Conflict) => { last = .Conflict },
+                    .Err(_) => { last = .Busy },
+                }
+            },
+            .AppendB { at } => {
+                let res: Result<(), bloody.Storage.Error> = try bloody.Storage.append(log_b, at.to_u64(), "entry-$at")
+                match res {
+                    .Ok(_) => {
+                        b_len += 1u8
+                        last = .OkAppend
+                    },
+                    .Err(bloody.Storage.Error.Conflict) => { last = .Conflict },
+                    .Err(_) => { last = .Busy },
+                }
+            },
+            .CloseA => {
+                bloody.Storage.close(log_a)
+                a_locked = false
+                last = .OkClose
+            },
+            .CloseB => {
+                bloody.Storage.close(log_b)
+                b_locked = false
+                last = .OkClose
+            },
+        }
+    }
+    FmFileState {
+        a: FmFileLog { locked: a_locked, len: a_len },
+        b: FmFileLog { locked: b_locked, len: b_len },
+        last,
+    }
+}
+
+priv struct FmFileNode {
+    state: FmFileState,
+    prefix: Vec<FmFileAct>,
+}
+
+test "bloody.file.Files conforms to the Storage model including hostile path-like IDs" {
+    let sp = verify.spec<FmFileModel, FmFileState, FmFileAct>(FmFileModel {})
+    let space = sp.explore(.{ name: "file_storage", max_states: .Some(10_000) })
+    assert space.is_exhausted()
+
+    let init = FmFileState {
+        a: FmFileLog { locked: false, len: 0u8 },
+        b: FmFileLog { locked: false, len: 0u8 },
+        last: .Init,
+    }
+    let visited: Set<FmFileState> = Set.new()
+    let _ = visited.insert(init)
+    let queue: Vec<FmFileNode> = [FmFileNode { state: init, prefix: [] }]
+    let head: u64 = 0u64
+    let edge_id: u64 = 0u64
+    let checked_edges: u64 = 0u64
+
+    while head < queue.len() {
+        let cur_state = queue[head].state
+        let cur_prefix = queue[head].prefix.clone()
+        head += 1u64
+        for act in fm_file_legal_actions(cur_state) {
+            let .Some(expected) = fm_file_step(cur_state, act) else { continue }
+            let seq = cur_prefix.clone()
+            seq.push(act)
+            edge_id += 1u64
+            let observed = provide { std.sys.MemFs, Files("/runs") } {
+                fm_replay_files_edge(seq, edge_id)
+            }
+            assert observed == expected
+            checked_edges += 1u64
+            if visited.insert(expected) {
+                queue.push(FmFileNode { state: expected, prefix: seq })
+            }
+        }
+    }
+
+    assert visited.len() == space.states_len()
+    assert checked_edges == space.generated_edges()
+}

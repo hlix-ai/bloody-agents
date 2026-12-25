@@ -1,0 +1,882 @@
+/// Formal conformance, linearizability, simulation, and property proofs for `bloody`.
+namespace bloody
+
+// =========================================================================
+// 1. Storage model + exhaustive conformance against Storage.Memory
+// =========================================================================
+
+@derive(Eq, Hash, Copy, Show)
+priv enum FmOutcome {
+    Init,
+    OkOpen { len: u8 },
+    OkAppend,
+    OkClose,
+    Busy,
+    Conflict,
+}
+
+@derive(Eq, Hash, Copy)
+priv struct FmLogState {
+    locked: bool,
+    len: u8,
+}
+
+@derive(Eq, Hash, Copy)
+priv struct FmStoreState {
+    a: FmLogState,
+    b: FmLogState,
+    last: FmOutcome,
+}
+
+@derive(Eq, Hash, Copy, Show)
+priv enum FmStoreAct {
+    OpenA,
+    OpenB,
+    AppendA { at: u8 },
+    AppendB { at: u8 },
+    CloseA,
+    CloseB,
+}
+
+@derive(Copy)
+priv struct FmStoreModel {
+    allow_double_open: bool,
+}
+
+priv fn fm_store_step(m: FmStoreModel, s: FmStoreState, a: FmStoreAct) -> Option<FmStoreState> {
+    let n = s
+    match a {
+        .OpenA => {
+            if s.a.locked {
+                if m.allow_double_open {
+                    n.last = .OkOpen { len: s.a.len }
+                } else {
+                    n.last = .Busy
+                }
+            } else {
+                n.a.locked = true
+                n.last = .OkOpen { len: s.a.len }
+            }
+        },
+        .OpenB => {
+            if s.b.locked {
+                if m.allow_double_open {
+                    n.last = .OkOpen { len: s.b.len }
+                } else {
+                    n.last = .Busy
+                }
+            } else {
+                n.b.locked = true
+                n.last = .OkOpen { len: s.b.len }
+            }
+        },
+        .AppendA { at } => {
+            if !s.a.locked { return .None }
+            if at == s.a.len {
+                if s.a.len >= 2u8 { return .None }
+                n.a.len += 1u8
+                n.last = .OkAppend
+            } else {
+                n.last = .Conflict
+            }
+        },
+        .AppendB { at } => {
+            if !s.b.locked { return .None }
+            if at == s.b.len {
+                if s.b.len >= 2u8 { return .None }
+                n.b.len += 1u8
+                n.last = .OkAppend
+            } else {
+                n.last = .Conflict
+            }
+        },
+        .CloseA => {
+            if !s.a.locked { return .None }
+            n.a.locked = false
+            n.last = .OkClose
+        },
+        .CloseB => {
+            if !s.b.locked { return .None }
+            n.b.locked = false
+            n.last = .OkClose
+        },
+    }
+    .Some(n)
+}
+
+impl verify.Model<FmStoreState, FmStoreAct> for FmStoreModel {
+    fn init(_m: Self, mut out: Vec<FmStoreState>) {
+        out.push(FmStoreState {
+            a: FmLogState { locked: false, len: 0u8 },
+            b: FmLogState { locked: false, len: 0u8 },
+            last: .Init,
+        })
+    }
+    fn actions(m: Self, s: FmStoreState, mut out: Vec<FmStoreAct>) {
+        let all: [FmStoreAct; 10] = [
+            .OpenA,
+            .OpenB,
+            .AppendA { at: 0u8 },
+            .AppendA { at: 1u8 },
+            .AppendA { at: 2u8 },
+            .AppendB { at: 0u8 },
+            .AppendB { at: 1u8 },
+            .AppendB { at: 2u8 },
+            .CloseA,
+            .CloseB,
+        ]
+        for i in 0..10 {
+            if fm_store_step(m, s, all[i]) is .Some(_) {
+                out.push(all[i])
+            }
+        }
+    }
+    fn step(m: Self, s: FmStoreState, a: FmStoreAct) -> Option<FmStoreState> {
+        fm_store_step(m, s, a)
+    }
+    fn check(m: Self, s: FmStoreState, mut broken: Vec<verify.FailureId>) {
+        if m.allow_double_open && s.last is .OkOpen { .. } && s.a.locked && s.b.locked {
+            broken.push(verify.FailureId.invariant("lock", .Custom("double-open-permitted")))
+        }
+        if s.a.len > 2u8 || s.b.len > 2u8 {
+            broken.push(verify.FailureId.invariant("len", .Custom("exceeded-bound")))
+        }
+    }
+}
+
+impl verify.Named<FmStoreAct> for FmStoreModel {
+    fn action_name(_m: Self, a: FmStoreAct) -> str {
+        match a {
+            .OpenA => "open_a",
+            .OpenB => "open_b",
+            .AppendA { at } => "append_a_$at",
+            .AppendB { at } => "append_b_$at",
+            .CloseA => "close_a",
+            .CloseB => "close_b",
+        }
+    }
+}
+
+priv struct FmMemStoreSut {
+    ops: Vec<FmStoreAct>,
+    observed: FmStoreState,
+}
+
+priv fn fm_replay_store(ops: [FmStoreAct]) -> FmStoreState {
+    provide { Storage.Memory } {
+        let a_locked = false
+        let b_locked = false
+        let a_len: u8 = 0u8
+        let b_len: u8 = 0u8
+        let last: FmOutcome = .Init
+        for op in ops {
+            match op {
+                .OpenA => {
+                    let res: Result<Vec<str>, Storage.Error> = try Storage.open("a")
+                    match res {
+                        .Ok(lines) => {
+                            a_locked = true
+                            a_len = lines.len().to_u8()
+                            last = .OkOpen { len: a_len }
+                        },
+                        .Err(Storage.Error.Busy) => { last = .Busy },
+                        .Err(_) => { last = .Conflict },
+                    }
+                },
+                .OpenB => {
+                    let res: Result<Vec<str>, Storage.Error> = try Storage.open("b")
+                    match res {
+                        .Ok(lines) => {
+                            b_locked = true
+                            b_len = lines.len().to_u8()
+                            last = .OkOpen { len: b_len }
+                        },
+                        .Err(Storage.Error.Busy) => { last = .Busy },
+                        .Err(_) => { last = .Conflict },
+                    }
+                },
+                .AppendA { at } => {
+                    let res: Result<(), Storage.Error> = try Storage.append("a", at.to_u64(), "entry-$at")
+                    match res {
+                        .Ok(_) => {
+                            a_len += 1u8
+                            last = .OkAppend
+                        },
+                        .Err(Storage.Error.Conflict) => { last = .Conflict },
+                        .Err(_) => { last = .Busy },
+                    }
+                },
+                .AppendB { at } => {
+                    let res: Result<(), Storage.Error> = try Storage.append("b", at.to_u64(), "entry-$at")
+                    match res {
+                        .Ok(_) => {
+                            b_len += 1u8
+                            last = .OkAppend
+                        },
+                        .Err(Storage.Error.Conflict) => { last = .Conflict },
+                        .Err(_) => { last = .Busy },
+                    }
+                },
+                .CloseA => {
+                    Storage.close("a")
+                    a_locked = false
+                    last = .OkClose
+                },
+                .CloseB => {
+                    Storage.close("b")
+                    b_locked = false
+                    last = .OkClose
+                },
+            }
+        }
+        FmStoreState {
+            a: FmLogState { locked: a_locked, len: a_len },
+            b: FmLogState { locked: b_locked, len: b_len },
+            last,
+        }
+    }
+}
+
+impl verify.Sut<FmStoreState, FmStoreAct> for FmMemStoreSut {
+    fn reset(mut sut: Self) {
+        sut.ops = []
+        sut.observed = FmStoreState {
+            a: FmLogState { locked: false, len: 0u8 },
+            b: FmLogState { locked: false, len: 0u8 },
+            last: .Init,
+        }
+    }
+    fn apply(mut sut: Self, a: FmStoreAct) fails { verify.Refused } {
+        sut.ops.push(a)
+        sut.observed = fm_replay_store(sut.ops)
+    }
+    fn observe(sut: Self) -> FmStoreState {
+        sut.observed
+    }
+}
+
+test "Storage.Memory conforms to the Storage model on every reachable edge" {
+    let sp = verify.spec<FmStoreModel, FmStoreState, FmStoreAct>(FmStoreModel { allow_double_open: false })
+    let space = sp.explore(.{ name: "storage_memory", max_states: .Some(10_000) })
+    let sut = FmMemStoreSut {
+        ops: [],
+        observed: FmStoreState {
+            a: FmLogState { locked: false, len: 0u8 },
+            b: FmLogState { locked: false, len: 0u8 },
+            last: .Init,
+        },
+    }
+    sp.conform(space, mut sut, .{ name: "storage_memory" })
+}
+
+test "broken Storage model mutant is caught by verify.breaks" {
+    let bad = verify.spec<FmStoreModel, FmStoreState, FmStoreAct>(FmStoreModel { allow_double_open: true })
+        .try_explore(.{ name: "storage_bad", max_states: .Some(10_000) })
+        .verdict
+    verify.breaks("allow double open", bad, .{}).assert_caught()
+}
+
+// =========================================================================
+// 2. Concurrent Linearizability proof on real Storage.Memory + PoolTasks
+// =========================================================================
+
+@derive(Eq, Hash, Copy)
+priv struct FmLinState {
+    locked: bool,
+    len: u8,
+}
+
+@derive(Eq, Hash, Copy)
+priv enum FmLinOp {
+    OpenOk { len: u8 },
+    OpenBusy,
+    AppendOk { at: u8 },
+    AppendConflict { at: u8 },
+    Close,
+}
+
+@derive(Copy)
+priv struct FmLinModel {}
+
+priv fn fm_lin_step(s: FmLinState, op: FmLinOp) -> Option<FmLinState> {
+    let n = s
+    match op {
+        .OpenOk { len } => {
+            if s.locked || s.len != len { return .None }
+            n.locked = true
+        },
+        .OpenBusy => {
+            if !s.locked { return .None }
+        },
+        .AppendOk { at } => {
+            if !s.locked || s.len != at { return .None }
+            n.len += 1u8
+        },
+        .AppendConflict { at } => {
+            if s.len == at { return .None }
+        },
+        .Close => {
+            if !s.locked { return .None }
+            n.locked = false
+        },
+    }
+    .Some(n)
+}
+
+impl verify.Model<FmLinState, FmLinOp> for FmLinModel {
+    fn init(_m: Self, mut out: Vec<FmLinState>) {
+        out.push(FmLinState { locked: false, len: 0u8 })
+    }
+    fn actions(_m: Self, s: FmLinState, mut out: Vec<FmLinOp>) {
+        if !s.locked {
+            out.push(.OpenOk { len: s.len })
+        } else {
+            out.push(.OpenBusy)
+            out.push(.AppendOk { at: s.len })
+            out.push(.Close)
+        }
+    }
+    fn step(_m: Self, s: FmLinState, op: FmLinOp) -> Option<FmLinState> {
+        fm_lin_step(s, op)
+    }
+    fn check(_m: Self, _s: FmLinState, mut _broken: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<FmLinOp> for FmLinModel {
+    fn action_name(_m: Self, op: FmLinOp) -> str {
+        match op {
+            .OpenOk { len } => "open_ok_$len",
+            .OpenBusy => "open_busy",
+            .AppendOk { at } => "append_ok_$at",
+            .AppendConflict { at } => "append_conflict_$at",
+            .Close => "close",
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv struct FmRecordedCall {
+    client: u16,
+    invoke_t: u64,
+    return_t: u64,
+    op: FmLinOp,
+}
+
+priv fn fm_record_client(
+    client_id: u16,
+    clock: std.sync.Atomic<u64>,
+    log_mu: std.sync.Mutex<Vec<FmRecordedCall>>,
+) needs { Storage } {
+    let t0 = clock.fetch_add(1u64, .SeqCst)
+    let open_res: Result<Vec<str>, Storage.Error> = try Storage.open("shared")
+    let t1 = clock.fetch_add(1u64, .SeqCst)
+    match open_res {
+        .Ok(lines) => {
+            let len = lines.len().to_u8()
+            log_mu.with { mut calls =>
+                calls.push(FmRecordedCall { client: client_id, invoke_t: t0, return_t: t1, op: .OpenOk { len } })
+            }
+            let t2 = clock.fetch_add(1u64, .SeqCst)
+            let app_res: Result<(), Storage.Error> = try Storage.append("shared", len.to_u64(), "item")
+            let t3 = clock.fetch_add(1u64, .SeqCst)
+            match app_res {
+                .Ok(_) => {
+                    log_mu.with { mut calls =>
+                        calls.push(FmRecordedCall { client: client_id, invoke_t: t2, return_t: t3, op: .AppendOk { at: len } })
+                    }
+                },
+                .Err(_) => {
+                    log_mu.with { mut calls =>
+                        calls.push(FmRecordedCall { client: client_id, invoke_t: t2, return_t: t3, op: .AppendConflict { at: len } })
+                    }
+                },
+            }
+            let t4 = clock.fetch_add(1u64, .SeqCst)
+            Storage.close("shared")
+            let t5 = clock.fetch_add(1u64, .SeqCst)
+            log_mu.with { mut calls =>
+                calls.push(FmRecordedCall { client: client_id, invoke_t: t4, return_t: t5, op: .Close })
+            }
+        },
+        .Err(Storage.Error.Busy) => {
+            log_mu.with { mut calls =>
+                calls.push(FmRecordedCall { client: client_id, invoke_t: t0, return_t: t1, op: .OpenBusy })
+            }
+        },
+        .Err(_) => {},
+    }
+}
+
+test "concurrent Storage.Memory operations are linearizable" {
+    provide { Storage.Memory, std.tasks.PoolTasks } {
+        let clock = std.sync.Atomic.new(0u64)
+        let log_mu: std.sync.Mutex<Vec<FmRecordedCall>> = std.sync.Mutex.new([])
+        let clients: Vec<u16> = [1u16, 2u16, 3u16, 4u16]
+        std.tasks.par_for(clients) { cid =>
+            fm_record_client(cid, clock, log_mu)
+        }
+        let recorded: Vec<FmRecordedCall> = std.sync.Mutex.into_inner(move log_mu)
+        let calls: Vec<verify.Call<FmLinOp>> = []
+        for rec in recorded {
+            calls.push(verify.Call.completed(rec.client, rec.invoke_t, rec.return_t, 0u64, rec.op))
+        }
+        verify.spec<FmLinModel, FmLinState, FmLinOp>(FmLinModel {})
+            .linearizable(move calls, .{ name: "storage_memory_linear" })
+    }
+}
+
+test "non-linearizable double-open history is rejected" {
+    let calls: Vec<verify.Call<FmLinOp>> = [
+        verify.Call.completed(1u16, 0u64, 5u64, 0u64, .OpenOk { len: 0u8 }),
+        verify.Call.completed(2u16, 1u64, 4u64, 0u64, .OpenOk { len: 0u8 }),
+    ]
+    let proof = verify.spec<FmLinModel, FmLinState, FmLinOp>(FmLinModel {})
+        .try_linearizable(move calls, .{ name: "storage_bad_linear" })
+    verify.breaks("concurrent double open", proof, .{}).assert_caught()
+}
+
+// =========================================================================
+// 3. Run lifecycle model + exhaustive conformance (wait_for, answer, sleep, fork)
+// =========================================================================
+
+@derive(Eq, Hash, Copy, Show)
+priv enum FmRunPhase {
+    NeedAnswer,
+    Sleeping,
+    Done,
+}
+
+@derive(Eq, Hash, Copy)
+priv struct FmRunState {
+    answered: bool,
+    awake: bool,
+    forked: bool,
+    phase: FmRunPhase,
+    last_answer_ok: bool,
+}
+
+@derive(Eq, Hash, Copy, Show)
+priv enum FmRunAct {
+    Drive,
+    Answer,
+    AdvanceClock,
+    ForkAfterWait,
+}
+
+@derive(Copy)
+priv struct FmRunModel {}
+
+priv fn fm_run_step(s: FmRunState, a: FmRunAct) -> Option<FmRunState> {
+    let n = s
+    match a {
+        .Drive => {
+            if !s.answered {
+                n.phase = .NeedAnswer
+            } else if !s.awake {
+                n.phase = .Sleeping
+            } else {
+                n.phase = .Done
+            }
+        },
+        .Answer => {
+            n.last_answer_ok = !s.answered
+            n.answered = true
+        },
+        .AdvanceClock => {
+            n.awake = true
+        },
+        .ForkAfterWait => {
+            if !s.answered || s.forked { return .None }
+            n.forked = true
+        },
+    }
+    .Some(n)
+}
+
+impl verify.Model<FmRunState, FmRunAct> for FmRunModel {
+    fn init(_m: Self, mut out: Vec<FmRunState>) {
+        out.push(FmRunState { answered: false, awake: false, forked: false, phase: .NeedAnswer, last_answer_ok: false })
+    }
+    fn actions(_m: Self, s: FmRunState, mut out: Vec<FmRunAct>) {
+        let all: [FmRunAct; 4] = [.Drive, .Answer, .AdvanceClock, .ForkAfterWait]
+        for i in 0..4 {
+            if fm_run_step(s, all[i]) is .Some(_) {
+                out.push(all[i])
+            }
+        }
+    }
+    fn step(_m: Self, s: FmRunState, a: FmRunAct) -> Option<FmRunState> {
+        fm_run_step(s, a)
+    }
+    fn check(_m: Self, s: FmRunState, mut broken: Vec<verify.FailureId>) {
+        if s.phase is .Done && (!s.answered || !s.awake) {
+            broken.push(verify.FailureId.invariant("lifecycle", .Custom("done-before-wait-and-sleep")))
+        }
+    }
+}
+
+impl verify.Named<FmRunAct> for FmRunModel {
+    fn action_name(_m: Self, a: FmRunAct) -> str {
+        match a {
+            .Drive => "drive",
+            .Answer => "answer",
+            .AdvanceClock => "advance_clock",
+            .ForkAfterWait => "fork",
+        }
+    }
+}
+
+priv struct FmRunSut {
+    ops: Vec<FmRunAct>,
+    observed: FmRunState,
+}
+
+priv fn fm_replay_run(ops: [FmRunAct]) -> FmRunState {
+    provide { Storage.Memory } {
+        let now_ms: u64 = 100u64
+        let answered = false
+        let awake = false
+        let forked = false
+        let phase: FmRunPhase = .NeedAnswer
+        let last_answer_ok = false
+        for op in ops {
+            match op {
+                .Drive => {
+                    let res: Result<str, Error> = try {
+                        run<str>("life") { r =>
+                            let _ = r.wait_for<str>("gate", "Proceed?")?
+                            r.sleep_until_at("snooze", 500u64, now_ms)?
+                            r.step<str>("finish") { "ok" }?
+                        }?
+                    }
+                    match res {
+                        .Err(Error.Waiting { .. }) => { phase = .NeedAnswer },
+                        .Err(Error.Sleeping { .. }) => { phase = .Sleeping },
+                        .Ok(_) => { phase = .Done },
+                        .Err(_) => { phase = .NeedAnswer },
+                    }
+                },
+                .Answer => {
+                    let ok = match (try answer<str>("life", "gate", "yes")) {
+                        .Ok(v) => v,
+                        .Err(_) => false,
+                    }
+                    last_answer_ok = ok
+                    answered = true
+                },
+                .AdvanceClock => {
+                    now_ms = 500u64
+                    awake = true
+                },
+                .ForkAfterWait => {
+                    let _ = match (try fork("life", "forked", "snooze")) {
+                        .Ok(n) => n,
+                        .Err(_) => 0u64,
+                    }
+                    let orig: Vec<LogRecord> = match (try watch("life", 0u64)) {
+                        .Ok(v) => v,
+                        .Err(_) => [],
+                    }
+                    let copy: Vec<LogRecord> = match (try watch("forked", 0u64)) {
+                        .Ok(v) => v,
+                        .Err(_) => [],
+                    }
+                    if copy.len() <= orig.len() {
+                        let matched = true
+                        for i in 0..copy.len() {
+                            if copy[i].step != orig[i].step || copy[i].output != orig[i].output {
+                                matched = false
+                            }
+                        }
+                        forked = matched
+                    }
+                },
+            }
+        }
+        FmRunState { answered, awake, forked, phase, last_answer_ok }
+    }
+}
+
+impl verify.Sut<FmRunState, FmRunAct> for FmRunSut {
+    fn reset(mut sut: Self) {
+        sut.ops = []
+        sut.observed = FmRunState { answered: false, awake: false, forked: false, phase: .NeedAnswer, last_answer_ok: false }
+    }
+    fn apply(mut sut: Self, a: FmRunAct) fails { verify.Refused } {
+        sut.ops.push(a)
+        sut.observed = fm_replay_run(sut.ops)
+    }
+    fn observe(sut: Self) -> FmRunState {
+        sut.observed
+    }
+}
+
+test "bloody.run wait_for/answer/sleep/fork lifecycle conforms to its model" {
+    let sp = verify.spec<FmRunModel, FmRunState, FmRunAct>(FmRunModel {})
+    let space = sp.explore(.{ name: "run_lifecycle", max_states: .Some(5_000) })
+    let sut = FmRunSut {
+        ops: [],
+        observed: FmRunState { answered: false, awake: false, forked: false, phase: .NeedAnswer, last_answer_ok: false },
+    }
+    sp.conform(space, mut sut, .{ name: "run_lifecycle" })
+}
+
+// =========================================================================
+// 4. Deterministic fault-injection simulation (verify.simulate + ReachTracker)
+// =========================================================================
+
+priv fn fm_drive_sim(
+    spec: WorkflowSpec,
+    now_ms: u64,
+    mut prep_calls: u64,
+    mut emit_calls: u64,
+) -> Result<Map<str, str>, Error> needs { Storage } {
+    try {
+        run<Map<str, str>>("sim") { r =>
+            try {
+                spec.execute(r, now_ms) { _s, action, _inp =>
+                    if action == "noop" {
+                        prep_calls += 1u64
+                        .Ok("ready")
+                    } else {
+                        emit_calls += 1u64
+                        .Ok("finished")
+                    }
+                }?
+            } catch {
+                BlueprintError.InvalidJson { .. } => Map.new(),
+                BlueprintError.EmptyWorkflow => Map.new(),
+                BlueprintError.DuplicateStep { .. } => Map.new(),
+                BlueprintError.EmptyName => Map.new(),
+                BlueprintError.TaskFailed { .. } => Map.new(),
+                _ => ?,
+            }
+        }?
+    }
+}
+
+test "simulated runs survive arbitrary DieAfter crashes, waits, sleeps, and forks" {
+    let reach = verify.ReachTracker.new()
+    let proof = verify.simulate_with("core_sim", .{ seed: 42u64, trials: 120u64, max_steps: 16u64 }, mut reach) { mut t, mut rt =>
+        let crash_at = t.uint_span(0u64, 4u64)
+        let wake_before_sleep = t.pick(2u64) == 1u64
+        let do_fork = t.pick(2u64) == 1u64
+        let spec = WorkflowSpec {
+            name: "sim-flow",
+            steps: [
+                .Task { name: "prep", action: "noop" },
+                .Wait { name: "approve", ask: "Go?" },
+                .Sleep { name: "cooldown", until_ms: 1_000u64 },
+                .Task { name: "emit", action: "done" },
+            ],
+        }
+        provide { Storage.Memory } {
+            let prep_calls: u64 = 0u64
+            let emit_calls: u64 = 0u64
+            let saw_crash = false
+            let saw_wait = false
+            let saw_sleep = false
+            let saw_fork = false
+
+            // Attempt 1 under DieAfter fault injection.
+            let died: bool = provide { bloody.testkit.DieAfter(crash_at) } {
+                let res = fm_drive_sim(spec, if wake_before_sleep { 1_000u64 } else { 0u64 }, mut prep_calls, mut emit_calls)
+                match res {
+                    .Err(Error.Storage { error: Storage.Error.Failed { .. } }) => true,
+                    .Err(Error.Waiting { .. }) => { saw_wait = true; false },
+                    _ => false,
+                }
+            }
+            if died { saw_crash = true }
+
+            // Answer wait gate (idempotent).
+            let ans1 = match (try answer<str>("sim", "approve", "ok")) {
+                .Ok(v) => v,
+                .Err(_) => false,
+            }
+            let ans2 = match (try answer<str>("sim", "approve", "bad")) {
+                .Ok(v) => v,
+                .Err(_) => true,
+            }
+            let _ = rt.always("answer_idempotent", !ans2)
+            if ans1 { saw_wait = true }
+
+            // Drive until sleep or finish.
+            let mid_res = fm_drive_sim(spec, if wake_before_sleep { 1_000u64 } else { 0u64 }, mut prep_calls, mut emit_calls)
+            if mid_res is .Err(Error.Sleeping { .. }) { saw_sleep = true }
+
+            // Final drive after clock reaches wake time.
+            let final_res = fm_drive_sim(spec, 1_000u64, mut prep_calls, mut emit_calls)
+            let finished_ok = match final_res {
+                .Ok(m) => (m.get_cloned("prep") ?? "") == "ready" && (m.get_cloned("emit") ?? "") == "finished",
+                .Err(_) => false,
+            }
+            let _ = rt.always("finished_with_expected_outputs", finished_ok)
+
+            // Re-drive completed run: work counts must never increase.
+            let prep_before = prep_calls
+            let emit_before = emit_calls
+            let replay_res = fm_drive_sim(spec, 1_000u64, mut prep_calls, mut emit_calls)
+            let _ = rt.always("replay_does_not_redo_work", prep_calls == prep_before && emit_calls == emit_before && replay_res is .Ok(_))
+
+            // Self-fork must fail with Conflict.
+            let self_fork_err = try {
+                let _ = fork("sim", "sim", "emit")?
+                false
+            } catch {
+                Error.Storage { error: Storage.Error.Conflict } => true,
+                Error.Storage { .. } => false,
+                Error.Waiting { .. } => false,
+                Error.Sleeping { .. } => false,
+                Error.SameName { .. } => false,
+                Error.Unreadable { .. } => false,
+                Error.TooManyMoves { .. } => false,
+                Error.TimedOut { .. } => false,
+            }
+            let _ = rt.always("self_fork_rejected", self_fork_err)
+
+            if do_fork {
+                let _ = match (try fork("sim", "sim-fork", "emit")) {
+                    .Ok(n) => n,
+                    .Err(_) => 0u64,
+                }
+                let orig: Vec<LogRecord> = match (try watch("sim", 0u64)) {
+                    .Ok(v) => v,
+                    .Err(_) => [],
+                }
+                let copy: Vec<LogRecord> = match (try watch("sim-fork", 0u64)) {
+                    .Ok(v) => v,
+                    .Err(_) => [],
+                }
+                let prefix_ok = copy.len() <= orig.len()
+                if prefix_ok {
+                    for i in 0..copy.len() {
+                        if copy[i].step != orig[i].step || copy[i].output != orig[i].output {
+                            prefix_ok = false
+                        }
+                    }
+                }
+                let _ = rt.always("fork_preserves_prefix", prefix_ok)
+                saw_fork = true
+            }
+
+            let _ = rt.sometimes("saw_crash", saw_crash)
+            let _ = rt.sometimes("saw_wait", saw_wait)
+            let _ = rt.sometimes("saw_sleep", saw_sleep)
+            let _ = rt.sometimes("saw_fork", saw_fork)
+
+            if !finished_ok {
+                verify.Check.fail("sim", .Custom("unfinished"), "workflow did not produce expected outputs")
+            } else {
+                verify.Check.Pass
+            }
+        }
+    }
+    proof.assert_ok()
+    reach.assert_all()
+}
+
+// =========================================================================
+// 5. Shrinking property tests (Schedule, Run.step_with clock, WorkflowSpec)
+// =========================================================================
+
+test "Schedule.every_ms next_run_ms and is_due hold across arbitrary intervals and times" {
+    verify.property(.{ name: "schedule_every_ms", seed: 101u64, trials: 200u64 }) { mut t =>
+        let interval = t.uint_span(1u64, 1_000_000_000u64)
+        let after = t.uint_span(0u64, 10_000_000_000_000u64)
+        let s = Schedule.every_ms("tick", interval)
+        let next = s.next_run_ms(after)
+        next > after && s.is_due(after, next) && !s.is_due(after, next - 1u64)
+    }
+}
+
+test "Schedule.every_ms saturates cleanly near u64 max" {
+    let max_u64 = 0xffff_ffff_ffff_ffffu64
+    let s = Schedule.every_ms("edge", 1_000u64)
+    assert s.next_run_ms(max_u64 - 10u64) == max_u64
+    assert s.next_run_ms(max_u64) == max_u64
+}
+
+test "Schedule.parse_cron handles leap days and rejects impossible calendar dates" {
+    let leap = Schedule.parse_cron("leap", "0 0 29 2 *")?
+    let after_2025: u64 = 1_735_689_600_000u64 // 2025-01-01T00:00:00Z
+    let next_leap = leap.next_run_ms(after_2025)
+    assert next_leap > after_2025
+    assert leap.is_due(after_2025, next_leap)
+    assert !leap.is_due(after_2025, next_leap - 1u64)
+    // Monday Feb 29 occurs only every 28 years around 2016 -> 2044.
+    let mon_leap = Schedule.parse_cron("mon-leap", "0 0 29 2 1")?
+    let after_2017: u64 = 1_483_228_800_000u64 // 2017-01-01T00:00:00Z
+    let next_mon_leap = mon_leap.next_run_ms(after_2017)
+    assert next_mon_leap > after_2017
+
+    let impossible = ["0 0 30 2 *", "0 0 31 2 *", "0 0 31 4 *", "0 0 31 6 *", "0 0 31 9 *", "0 0 31 11 *"]
+    for expr in impossible {
+        let parsed: Result<Schedule, ScheduleError> = try Schedule.parse_cron("bad", expr)
+        assert parsed is .Err(_)
+    }
+}
+
+test "Schedule.next_run_ms for valid cron is strictly monotonic" {
+    verify.property(.{ name: "schedule_cron", seed: 202u64, trials: 120u64 }) { mut t =>
+        let min = t.uint_span(0u64, 59u64)
+        let hr = t.uint_span(0u64, 23u64)
+        let dom = t.uint_span(1u64, 28u64)
+        let mon = t.uint_span(1u64, 12u64)
+        let expr = if t.pick(2u64) == 0u64 {
+            "$min $hr * * *"
+        } else {
+            "$min $hr $dom $mon *"
+        }
+        let after = t.uint_span(0u64, 2_000_000_000_000u64)
+        match try Schedule.parse_cron("p", expr) {
+            .Ok(s) => {
+                let next = s.next_run_ms(after)
+                next > after && s.is_due(after, next) && !s.is_due(after, next - 1u64)
+            },
+            .Err(_) => false,
+        }
+    }
+}
+
+test "Run.step_with does not underflow when the clock jumps backwards" {
+    provide { Storage.Memory, std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.millis(10_000))
+        let res = run<str>("backwards-clock") { r =>
+            let out = r.step_with<str, str>("s", .{ tries: 1u64, timeout_ms: 100u64 }) {
+                std.sys.Clock.Test.reset()
+                .Ok("done")
+            }?
+            match out {
+                .Ok(v) => v,
+                .Err(_) => "err",
+            }
+        }?
+        assert res == "done"
+    }
+}
+
+test "WorkflowSpec.validate rejects duplicate step names in top-level or nested branches" {
+    verify.property(.{ name: "blueprint_validate", seed: 303u64, trials: 100u64 }) { mut t =>
+        let a = "s${t.uint_span(0u64, 3u64)}"
+        let b = "s${t.uint_span(0u64, 3u64)}"
+        let c = "s${t.uint_span(0u64, 3u64)}"
+        let spec = WorkflowSpec {
+            name: "flow",
+            steps: [
+                .Task { name: a.clone(), action: "a" },
+                .Branch {
+                    name: "br",
+                    condition_step: a.clone(),
+                    equals: "x",
+                    then_steps: [.Task { name: b.clone(), action: "b" }],
+                    else_steps: [.Task { name: c.clone(), action: "c" }],
+                },
+            ],
+        }
+        let has_dup = a == b || a == c || b == c || a == "br" || b == "br" || c == "br"
+        let valid = (try spec.validate()) is .Ok(_)
+        valid == !has_dup
+    }
+}

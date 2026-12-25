@@ -1,0 +1,33 @@
+/// Bounds and blocked-key property proofs for `bloody.computer.Computer.Bounded`.
+namespace bloody.computer
+
+test "Computer.Bounded rejects every out-of-bounds pointer, drag, and scroll action" {
+    verify.property(.{ name: "computer_bounds", seed: 801u64, trials: 200u64 }) { mut t =>
+        let width: u32 = 800u32
+        let height: u32 = 600u32
+        let x = t.uint_span(width.to_u64(), 2_000u64).to_u32()
+        let y = t.uint_span(height.to_u64(), 2_000u64).to_u32()
+        let action: GuiAction = match t.pick(5u64) {
+            0u64 => .Move { x, y: 10u32 },
+            1u64 => .Click { x: 10u32, y, button: .Left },
+            2u64 => .DoubleClick { x, y },
+            3u64 => .Scroll { x, y: 10u32, delta_y: -3i32 },
+            _ => .Drag { from_x: 0u32, from_y: 0u32, to_x: x, to_y: y },
+        }
+        provide { Computer.Memory(DisplaySize { width, height }), Computer.Bounded(["Control+Alt+Delete"]) } {
+            let res: Result<GuiResult, ComputerError> = try Computer.perform(action)
+            res is .Err(ComputerError.OutOfBounds { .. })
+        }
+    }
+}
+
+test "Computer.Bounded rejects blocked keys regardless of ASCII case" {
+    verify.property(.{ name: "computer_keys", seed: 802u64, trials: 100u64 }) { mut t =>
+        let keys = ["control+alt+delete", "CONTROL+ALT+DELETE", "Control+Alt+Delete", "cmd+q", "CMD+Q"]
+        let key = keys[t.pick(keys.len())].clone()
+        provide { Computer.Memory(DisplaySize { width: 800u32, height: 600u32 }), Computer.Bounded(["Control+Alt+Delete", "Cmd+Q"]) } {
+            let res: Result<GuiResult, ComputerError> = try Computer.perform(.KeyPress { key })
+            res is .Err(ComputerError.BlockedKey { .. })
+        }
+    }
+}

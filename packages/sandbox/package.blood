@@ -3,4 +3,5 @@ Package {
     name: "bloody.sandbox"
     caps: [.Fs]
     deps: [Dep { name: "bloody", caps: [] }]
+    test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]
 }

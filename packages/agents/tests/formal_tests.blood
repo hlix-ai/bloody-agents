@@ -1,0 +1,207 @@
+/// Formal conformance and property proofs for `bloody.agents`.
+namespace bloody.agents
+
+// =========================================================================
+// 1. Budget conformance model (monotonic usage, hard stop at max_tokens)
+// =========================================================================
+
+@derive(Eq, Hash, Copy)
+priv struct FmBudgetState {
+    used: u8,
+    last_ok: bool,
+}
+
+@derive(Eq, Hash, Copy, Show)
+priv enum FmBudgetAct {
+    Call,
+}
+
+@derive(Copy)
+priv struct FmBudgetModel {}
+
+impl verify.Model<FmBudgetState, FmBudgetAct> for FmBudgetModel {
+    fn init(_m: Self, mut out: Vec<FmBudgetState>) {
+        out.push(FmBudgetState { used: 0u8, last_ok: true })
+    }
+    fn actions(_m: Self, s: FmBudgetState, mut out: Vec<FmBudgetAct>) {
+        if s.used <= 60u8 {
+            out.push(.Call)
+        }
+    }
+    fn step(_m: Self, s: FmBudgetState, _a: FmBudgetAct) -> Option<FmBudgetState> {
+        if s.used > 60u8 { return .None }
+        if s.used >= 40u8 {
+            .Some(FmBudgetState { used: s.used, last_ok: false })
+        } else {
+            .Some(FmBudgetState { used: s.used + 20u8, last_ok: true })
+        }
+    }
+    fn check(_m: Self, s: FmBudgetState, mut broken: Vec<verify.FailureId>) {
+        if s.used > 40u8 {
+            broken.push(verify.FailureId.invariant("budget", .Custom("exceeded-limit")))
+        }
+    }
+}
+
+impl verify.Named<FmBudgetAct> for FmBudgetModel {
+    fn action_name(_m: Self, _a: FmBudgetAct) -> str { "call" }
+}
+
+@derive(Copy)
+priv struct FmBudgetSut {
+    calls: u8,
+    observed: FmBudgetState,
+}
+
+priv fn fm_replay_budget(count: u8) -> FmBudgetState {
+    let script: Vec<Vec<ai.Event>> = [
+        [.Text { text: "one" }, .Done { stop: .End, usage: ai.Usage { input: 10, output: 10 } }],
+    ]
+    provide { ai.Fake(move script), Budget(40u64) } {
+        let model = ai.anthropic("m", "k")
+        let used: u8 = 0u8
+        let last_ok = true
+        for _i in 0..count.to_u64() {
+            let chat = ai.Chat.new("sys")
+            chat.user("hi")
+            let res = try chat.send(model) { _ => {} }
+            match res {
+                .Ok(reply) => {
+                    used = used + (reply.usage.input + reply.usage.output).to_u8()
+                    last_ok = true
+                },
+                .Err(_) => {
+                    last_ok = false
+                },
+            }
+        }
+        FmBudgetState { used, last_ok }
+    }
+}
+
+impl verify.Sut<FmBudgetState, FmBudgetAct> for FmBudgetSut {
+    fn reset(mut sut: Self) {
+        sut.calls = 0u8
+        sut.observed = FmBudgetState { used: 0u8, last_ok: true }
+    }
+    fn apply(mut sut: Self, _a: FmBudgetAct) fails { verify.Refused } {
+        sut.calls += 1u8
+        sut.observed = fm_replay_budget(sut.calls)
+    }
+    fn observe(sut: Self) -> FmBudgetState {
+        sut.observed
+    }
+}
+
+test "Budget conforms to its monotonic hard-stop model" {
+    let sp = verify.spec<FmBudgetModel, FmBudgetState, FmBudgetAct>(FmBudgetModel {})
+    let space = sp.explore(.{ name: "budget", max_states: .Some(100) })
+    let sut = FmBudgetSut { calls: 0u8, observed: FmBudgetState { used: 0u8, last_ok: true } }
+    sp.conform(space, mut sut, .{ name: "budget" })
+}
+
+// =========================================================================
+// 2. Window.apply invariants (bounds, no orphaned .Tools, no overflow)
+// =========================================================================
+
+test "Window.apply never exceeds max_messages, never starts on Tools, and avoids max_chars overflow" {
+    verify.property(.{ name: "window_apply", seed: 501u64, trials: 200u64 }) { mut t =>
+        let len = t.uint_span(0u64, 12u64)
+        let msgs: Vec<ai.Message> = []
+        for i in 0..len {
+            let kind = t.pick(3u64)
+            if kind == 0u64 {
+                msgs.push(.User { text: "u$i", files: [] })
+            } else if kind == 1u64 {
+                msgs.push(.Assistant { parts: [.ToolCall { id: "c$i", name: "fn", input: "{}" }] })
+            } else {
+                msgs.push(.Tools { results: [ai.ToolResult { id: "c$i", output: "out-$i", failed: false, files: [] }] })
+            }
+        }
+        let max_messages = t.uint_span(0u64, 15u64)
+        let max_chars = match t.pick(3u64) {
+            0u64 => 0u64,
+            1u64 => t.uint_span(1u64, 40u64),
+            _ => 0xffff_ffff_ffff_ffffu64,
+        }
+        let w = Window { max_messages, max_chars }
+        let kept = w.apply(msgs)
+        let ok = kept.len() <= max_messages && kept.len() <= msgs.len()
+        if !kept.is_empty() && kept[0] is .Tools { .. } {
+            ok = false
+        }
+        ok
+    }
+}
+
+// =========================================================================
+// 3. Guard.Private redaction property
+// =========================================================================
+
+priv shareable service FmCaptured {
+    fn get() -> str
+}
+
+priv layer FmCapturePrompt: ai.Models, FmCaptured {
+    let stored: std.sync.Mutex<str> = std.sync.Mutex.new("")
+    fn answer(_model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        let joined = ""
+        for msg in chat.messages {
+            if msg is .User { text, .. } {
+                joined.push(text)
+            }
+        }
+        stored.with { mut s => s = joined }
+        emit(.Text { text: "ok" })
+        emit(.Done { stop: .End, usage: ai.Usage { input: 1, output: 1 } })
+    }
+    fn get() -> str {
+        stored.with { s => s.clone() }
+    }
+}
+
+test "Guard.Private redacts emails, API tokens, and SSNs from prompts" {
+    verify.property(.{ name: "guard_private", seed: 502u64, trials: 100u64 }) { mut t =>
+        let secret = match t.pick(4u64) {
+            0u64 => "alice${t.uint_span(1u64, 99u64)}@example.com",
+            1u64 => "sk-secret${t.uint_span(100u64, 999u64)}abc",
+            2u64 => "ghp_token${t.uint_span(100u64, 999u64)}xyz",
+            _ => "${t.uint_span(100u64, 999u64)}-${t.uint_span(10u64, 99u64)}-${t.uint_span(1000u64, 9999u64)}",
+        }
+        let prompt = "Please check $secret now."
+        let captured = provide { FmCapturePrompt, Guard.Private } {
+            let chat = ai.Chat.new("sys")
+            chat.user(prompt)
+            let _ = try chat.send(ai.anthropic("m", "k")) { _ => {} }
+            FmCaptured.get()
+        }
+        !captured.contains(secret) && captured.contains("[PRIVATE]")
+    }
+}
+
+// =========================================================================
+// 4. Score and Feedback.summarize mathematical bounds
+// =========================================================================
+
+test "Score functions and Feedback.summarize stay within [0.0, 1.0]" {
+    verify.property(.{ name: "score_feedback_bounds", seed: 503u64, trials: 150u64 }) { mut t =>
+        let n = t.uint_span(0u64, 12u64)
+        let items: Vec<Feedback> = []
+        for _i in 0..n {
+            let rating: Rating = match t.pick(3u64) {
+                0u64 => .Up,
+                1u64 => .Down,
+                _ => .Score { value: t.uint_span(0u64, 20u64).to_u8() },
+            }
+            items.push(Feedback { run_id: "r", rating })
+        }
+        let summary = Feedback.summarize(items)
+        let c_all = Score.contains_all("alpha beta", ["alpha", "gamma", "beta"])
+        summary.total == n
+            && summary.positive + summary.negative <= summary.total
+            && summary.mean_score >= 0.0
+            && summary.mean_score <= 1.0
+            && c_all >= 0.0
+            && c_all <= 1.0
+    }
+}

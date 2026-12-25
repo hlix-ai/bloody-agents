@@ -1,0 +1,94 @@
+/// Security property tests for `bloody.browser.Browser.Restrict`.
+namespace bloody.browser
+
+priv fn fm_brw_allowed(url: str, allowed_hosts: Vec<str>) -> bool {
+    let pages: Map<str, PageState> = Map.new()
+    provide { Browser.Memory(pages), Browser.Restrict(allowed_hosts) } {
+        let res: Result<ActionResult, BrowserError> = try Browser.run(.Navigate { url: url.clone() })
+        match res {
+            .Ok(_) => true,
+            .Err(BrowserError.BlockedUrl { .. }) => false,
+            .Err(_) => true,
+        }
+    }
+}
+
+test "Browser.Restrict blocks private, loopback, metadata, obfuscated, and invalid URLs even when allowlisted" {
+    let evil_urls = [
+        "http://example.com/",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://user:pass@example.com/",
+        "https://example.com\\@localhost/",
+        "https://localhost/",
+        "https://LOCALHOST./",
+        "https://sub.localhost./",
+        "https://0.0.0.0/",
+        "https://127.0.0.1/",
+        "https://127.1.2.3/",
+        "https://10.0.0.1/",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://192.168.1.1/",
+        "https://172.16.0.1/",
+        "https://172.31.255.254/",
+        "https://100.64.0.1/",
+        "https://100.127.255.254/",
+        "https://2130706433/",
+        "https://0x7f000001/",
+        "https://0177.0.0.1/",
+        "https://[::1]/",
+        "https://[::]/",
+        "https://[::0]/",
+        "https://[0:0:0:0:0:0:0:1]/",
+        "https://[0:0:0:0:0:0:0:0]/",
+        "https://[::ffff:127.0.0.1]/",
+        "https://[fe80::1]/",
+        "https://[fc00::1]/",
+        "https://[fd12:3456::1]/",
+        "https://example.com:0/",
+        "https://example.com:65536/",
+        "https://example.com:99999/",
+        "https://evil.example.org/",
+    ]
+    // Even if hostile hosts are mistakenly placed in allowed_hosts, they remain blocked.
+    let allow: Vec<str> = [
+        "example.com",
+        "localhost",
+        "localhost.",
+        "sub.localhost.",
+        "0.0.0.0",
+        "127.0.0.1",
+        "10.0.0.1",
+        "169.254.169.254",
+        "192.168.1.1",
+        "172.16.0.1",
+        "100.64.0.1",
+        "2130706433",
+        "0x7f000001",
+        "0177.0.0.1",
+        "[::1]",
+        "[::]",
+        "[::ffff:127.0.0.1]",
+        "[fe80::1]",
+        "[fd12:3456::1]",
+    ]
+    for url in evil_urls {
+        assert !fm_brw_allowed(url, allow)
+    }
+    assert fm_brw_allowed("https://example.com:443/docs", ["example.com"])
+    assert fm_brw_allowed("https://EXAMPLE.COM/docs", ["example.com"])
+}
+
+test "Browser.Restrict blocks generated RFC1918, CGNAT, loopback, and invalid-port URLs" {
+    verify.property(.{ name: "browser_ssrf", seed: 601u64, trials: 200u64 }) { mut t =>
+        let kind = t.pick(5u64)
+        let url = match kind {
+            0u64 => "https://172.${t.uint_span(16u64, 31u64)}.${t.uint_span(0u64, 255u64)}.${t.uint_span(0u64, 255u64)}/",
+            1u64 => "https://100.${t.uint_span(64u64, 127u64)}.${t.uint_span(0u64, 255u64)}.${t.uint_span(0u64, 255u64)}/",
+            2u64 => "https://127.${t.uint_span(0u64, 255u64)}.${t.uint_span(0u64, 255u64)}.${t.uint_span(0u64, 255u64)}/",
+            3u64 => "https://example.com:${t.uint_span(65_536u64, 99_999u64)}/",
+            _ => "https://0${t.uint_span(1u64, 7u64)}.0.0.1/",
+        }
+        !fm_brw_allowed(url, ["example.com"])
+    }
+}

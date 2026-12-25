@@ -1,0 +1,28 @@
+/// Security property tests for `bloody.sandbox.resolve_scoped`.
+namespace bloody.sandbox
+
+test "resolve_scoped rejects empty, absolute, traversal, backslash, and NUL paths" {
+    verify.property(.{ name: "sandbox_resolve", seed: 701u64, trials: 200u64 }) { mut t =>
+        let bad = match t.pick(6u64) {
+            0u64 => "",
+            1u64 => "/etc/passwd",
+            2u64 => "../secret",
+            3u64 => "dir/../../secret",
+            4u64 => "dir\\secret",
+            _ => "bad\u{0000}file",
+        }
+        let res: Result<str, SandboxError> = try resolve_scoped("/workspace", bad)
+        res is .Err(SandboxError.Denied { .. })
+    }
+}
+
+test "resolve_scoped accepts clean relative paths inside root" {
+    verify.property(.{ name: "sandbox_resolve_ok", seed: 702u64, trials: 100u64 }) { mut t =>
+        let rel = "sub${t.uint_span(0u64, 9u64)}/file_${t.uint_span(0u64, 99u64)}.txt"
+        let res: Result<str, SandboxError> = try resolve_scoped("/workspace", rel)
+        match res {
+            .Ok(full) => full.starts_with("/workspace/") && full.ends_with(rel),
+            .Err(_) => false,
+        }
+    }
+}
