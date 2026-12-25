@@ -27,17 +27,15 @@ This intentionally narrow contract provides two layers of write protection:
 
 > **Important:** Eventually consistent key-value stores cannot enforce atomic sequence-checked appends and are **not** suitable backends for `bloody.Storage`.
 
-## Exhaustive interleaving proof (`verify.Model`)
+## Formal verification (`pkg/verify`)
 
-`packages/core/tests/order_tests.blood` encodes the run protocol as a `verify.Model` state machine covering two concurrent requests, two steps, and up to two crashes across all possible interleavings (up to `100_000` states). It checks three invariants:
+`bloody-agents` pairs exhaustive `verify` proofs with property-based and fault-injection tests:
 
-- No entry is saved twice (`saved-twice`).
-- No step is skipped (`skipped`).
-- Step work repeats only after a crash (`done-again-without-a-crash`).
+- **Protocol safety and liveness (`packages/core/tests/order_tests.blood`):** encodes two concurrent requests, two steps, and up to two crashes across all reachable interleavings (`.Proved`). Safety checks `saved-twice`, `skipped`, and `done-again-without-a-crash`; temporal liveness checks `Eventually { Done }` and `LeadsTo { Held, Free }` under weak fairness. Mutation tests verify that disabling the lock (`Bug.NoLock`), the sequence-index check (`Bug.NoPlaceCheck`), or lock release (`Bug.NoRelease`) causes the corresponding proof to fail.
+- **Model-to-implementation conformance:** `Spec.conform` proves every reachable edge of `Storage.Memory` (`packages/core/tests/formal_tests.blood`), `bloody.sql.PostgresStorage`, and `bloody.sql.D1Storage` (`packages/sql/tests/formal_tests.blood`) matches the abstract `Storage` model (`.Proved`). `packages/file/tests/formal_tests.blood` exhaustively checks every reachable state and edge of `bloody.file.Files` on `std.sys.MemFs` against the explored state space (including hostile path-like IDs).
+- **Concurrent linearizability (`packages/core/tests/formal_tests.blood`):** `Spec.linearizable` proves a recorded multi-task `PoolTasks` history on `Storage.Memory` linearizes against the single-log sequential model (`.Proved`), and rejects a deliberately non-linearizable double-open history.
 
-The test suite also proves the proof is load-bearing: disabling either the lock (`Bug.NoLock`) or the sequence-index check (`Bug.NoPlaceCheck`) causes `verify` to find a counterexample and fail.
-
-*Precision note:* the `verify` model proves the state-machine protocol, not every line of implementation code or external filesystem semantics.
+*Precision note:* model proofs establish `.Proved` verdicts for their modeled state spaces and recorded histories; `verify.property`, `verify.simulate_with`, and `DieAfter` suites describe tested behavior rather than exhaustive proofs.
 
 ## Conformance suite and crash injection (`bloody.testkit`)
 

@@ -60,6 +60,9 @@ done
 echo "==> blood test"
 blood test
 
+echo "==> blood test --guard"
+blood test --guard
+
 echo "==> blood run examples"
 for example in "${EXAMPLES[@]}"; do
   echo "--> blood run $example"

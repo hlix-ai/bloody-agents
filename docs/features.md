@@ -148,7 +148,8 @@ Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood an
 | --- | --- | --- |
 | Generated code cannot pass unchecked | `Verified` has private fields constructed only by `bloody.verified.verify` | **0.1** |
 | Generated code cannot claim capabilities | Gate writes `package.blood` with `caps: []` and `test_caps: []` | **0.1** |
-| Exhaustive interleaving check | `verify` model in `packages/core/tests/order_tests.blood` checks two requests and two crashes | **0.1** |
+| Exhaustive safety, liveness, conformance, and linearizability proofs | Native `verify` proofs in `core`, `sql`, `agents`, and `search` (`.Proved` verdicts + mutation gates) plus BFS check in `file` | **0.3** |
+| Fault-injection simulation and property tests | `verify.simulate_with` + `ReachTracker` in `core`; `verify.property` suites across `core`, `agents`, `search`, `browser`, `sandbox`, `computer`, `identity`, and `serve`; `blood test --guard` in `scripts/verify.sh` | **0.3** |
 | Storage single-writer conformance | `bloody.testkit.storage()` verifies `Busy`, `Conflict`, and path isolation | **0.1** |
 | Exhaustive tool and graph handling | `match` on enum variants catches missing cases at compile time | **0.1** |
 | Explicit capability auditing | Blood `caps` and `grants` declare required powers in `package.blood` | **0.1** |
