@@ -1,0 +1,94 @@
+namespace bloody.voice
+
+test "fake voice returns scripted transcripts and deterministic audio clips" {
+    let scripted: Vec<Transcript> = [
+        Transcript { text: "hello world", language: "en", duration_ms: 1200u64 },
+        Transcript { text: "follow up", language: "es", duration_ms: 850u64 },
+    ]
+    provide { Voice.Fake(move scripted) } {
+        let clip_one = AudioClip { format: .Wav, sample_rate: 16000u32, base64_data: "aGVsbG8=" }
+        let first = Voice.listen(clip_one)?
+        assert first == Transcript { text: "hello world", language: "en", duration_ms: 1200u64 }
+
+        let clip_two = AudioClip { format: .Opus, base64_data: "Zm9sbG93" }
+        let second = Voice.listen(clip_two)?
+        assert second == Transcript { text: "follow up", language: "es", duration_ms: 850u64 }
+
+        let speech = Voice.speak("good morning", SpeechOptions { format: .Mp3, speed_pct: 110u16, voice: "aria" })?
+        assert speech.format == AudioFormat.Mp3
+        assert speech.sample_rate == 16000u32
+        assert speech.base64_data.contains("aria")
+        assert speech.base64_data.contains("12")
+
+        assert Voice.Stats.listen_calls() == 2u64
+        assert Voice.Stats.speak_calls() == 1u64
+    }
+}
+
+test "fake voice rejects empty input without consuming scripted transcripts" {
+    let scripted: Vec<Transcript> = [
+        Transcript { text: "preserved", language: "en", duration_ms: 400u64 },
+    ]
+    provide { Voice.Fake(move scripted) } {
+        let empty_clip = AudioClip { format: .Pcm16, base64_data: "" }
+        let listen_res: Result<Transcript, VoiceError> = try Voice.listen(empty_clip)
+        assert listen_res == .Err(VoiceError.EmptyInput)
+
+        let speak_res: Result<AudioClip, VoiceError> = try Voice.speak("", SpeechOptions {})
+        assert speak_res == .Err(VoiceError.EmptyInput)
+
+        let valid_clip = AudioClip { format: .Pcm16, base64_data: "ZGF0YQ==" }
+        let recovered = Voice.listen(valid_clip)?
+        assert recovered.text == "preserved"
+
+        assert Voice.Stats.listen_calls() == 2u64
+        assert Voice.Stats.speak_calls() == 1u64
+    }
+}
+
+test "fake voice fails with Provider when scripted transcripts run out" {
+    let scripted: Vec<Transcript> = [
+        Transcript { text: "only one", language: "en", duration_ms: 300u64 },
+    ]
+    provide { Voice.Fake(move scripted) } {
+        let sample = AudioClip { format: .Wav, base64_data: "b25l" }
+        let first = Voice.listen(sample)?
+        assert first.text == "only one"
+
+        let exhausted: Result<Transcript, VoiceError> = try Voice.listen(sample)
+        assert exhausted is .Err(VoiceError.Provider { .. })
+        assert Voice.Stats.listen_calls() == 2u64
+    }
+}
+
+test "durable listen_step and speak_step replay without calling provider again" {
+    let scripted: Vec<Transcript> = [
+        Transcript { text: "check order", language: "en", duration_ms: 900u64 },
+    ]
+    provide { bloody.Storage.Memory, Voice.Fake(move scripted) } {
+        let inbound = AudioClip { format: .Wav, sample_rate: 16000u32, base64_data: "b3JkZXI=" }
+        let opts = SpeechOptions { format: .Opus, speed_pct: 100u16, voice: "nova" }
+
+        let first_transcript = bloody.run<Transcript>("voice-listen-run") { r =>
+            listen_step(r, "heard", inbound)?
+        }?
+        let replay_transcript = bloody.run<Transcript>("voice-listen-run") { r =>
+            listen_step(r, "heard", inbound)?
+        }?
+        assert first_transcript == Transcript { text: "check order", language: "en", duration_ms: 900u64 }
+        assert replay_transcript == first_transcript
+        assert Voice.Stats.listen_calls() == 1u64
+
+        let first_clip = bloody.run<AudioClip>("voice-speak-run") { r =>
+            speak_step(r, "spoken", "Order ready", opts)?
+        }?
+        let replay_clip = bloody.run<AudioClip>("voice-speak-run") { r =>
+            speak_step(r, "spoken", "Order ready", opts)?
+        }?
+        assert first_clip.format == AudioFormat.Opus
+        assert first_clip.base64_data.contains("nova")
+        assert first_clip.base64_data.contains("11")
+        assert replay_clip == first_clip
+        assert Voice.Stats.speak_calls() == 1u64
+    }
+}

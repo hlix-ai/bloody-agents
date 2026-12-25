@@ -1,0 +1,6 @@
+/// Speech-to-text and text-to-speech service abstraction with durable run steps.
+Package {
+    name: "bloody.voice"
+    caps: []
+    deps: [Dep { name: "bloody", caps: [] }]
+}
