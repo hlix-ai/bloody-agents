@@ -44,6 +44,57 @@ pub fn Thread.user(mut t: Thread, text: str) needs { bloody.Storage } fails { bl
     t.append(.User { text: text.clone(), files: [] })?
 }
 
+/// Appends a user message tagged with a speaker prefix (`[speaker] text`).
+pub fn Thread.user_from(mut t: Thread, speaker: str, text: str) needs { bloody.Storage } fails { bloody.Error } {
+    t.append(.User { text: "[$speaker] $text", files: [] })?
+}
+
+/// Parses a leading `[name] rest` speaker prefix into `(name, rest)`.
+pub fn parse_speaker(text: str) -> Option<(str, str)> {
+    let n = text.len()
+    if n < 4 || text.byte(0) != 91u8 { return .None }
+    let close_idx: u64 = 0
+    for i in 1..n {
+        if text.byte(i) == 93u8 {
+            close_idx = i
+            break
+        }
+    }
+    if close_idx <= 1 || close_idx + 1 >= n || text.byte(close_idx + 1) != 32u8 { return .None }
+    let name = slice_bytes(text, 1, close_idx)
+    let rest = slice_bytes(text, close_idx + 2, n)
+    .Some((name, rest))
+}
+
+/// Summarizes older messages with `model`, keeping recent messages and tool pairs intact.
+pub fn Thread.shorten(mut t: Thread, model: ai.Model, keep_recent: u64) -> str
+    needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error } {
+    if t.messages.len() <= keep_recent { return "" }
+    let cut = t.messages.len() - keep_recent
+    loop {
+        if cut >= t.messages.len() { break }
+        if t.messages[cut] is .Tools { .. } {
+            cut += 1
+        } else {
+            break
+        }
+    }
+    let transcript = ""
+    for i in 0..cut {
+        transcript.push(format_message(t.messages[i]))
+    }
+    let chat = ai.Chat.new("Summarize the earlier conversation concisely. Preserve key facts, decisions, names and open items.")
+    chat.user(transcript)
+    let summary = chat.send(model) { _ => {} }?.text.trim().clone()
+    Notes.save("summary/${t.id}", summary)?
+    let next: Vec<ai.Message> = [.User { text: "Earlier conversation summary:\n$summary", files: [] }]
+    for i in cut..t.messages.len() {
+        next.push(t.messages[i].clone())
+    }
+    t.messages = next
+    summary
+}
+
 /// Appends an assistant message with plain text.
 pub fn Thread.assistant(mut t: Thread, text: str) needs { bloody.Storage } fails { bloody.Error } {
     t.append(.Assistant { parts: [.Text { text: text.clone() }] })?
@@ -116,6 +167,30 @@ priv fn append_log(log: str, entry: str) needs { bloody.Storage } fails { bloody
     }
     bloody.Storage.close(log)
     if err is .Some(error) { fail bloody.Error.Storage { error } }
+}
+
+priv fn format_message(msg: ai.Message) -> str {
+    match msg {
+        .User { text, .. } => "User: $text\n",
+        .Assistant { parts } => {
+            let out = ""
+            for part in parts {
+                match part {
+                    .Text { text } => out.push("Assistant: $text\n"),
+                    .ToolCall { name, input: call_input, .. } => out.push("Assistant called $name($call_input)\n"),
+                    .Sealed { .. } => {},
+                }
+            }
+            out
+        },
+        .Tools { results } => {
+            let out = ""
+            for res in results {
+                out.push("Tool ${res.id}: ${res.output}\n")
+            }
+            out
+        },
+    }
 }
 
 priv fn message_chars(msg: ai.Message) -> u64 {

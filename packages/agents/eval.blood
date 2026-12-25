@@ -1,0 +1,95 @@
+/// Evaluation case suites and head-to-head agent comparison.
+namespace bloody.agents
+
+/// One evaluation prompt and its expected output.
+@derive(Eq, Show, std.Json)
+pub struct Case {
+    pub id: str
+    pub input: str
+    pub expected: str
+}
+
+/// A named collection of evaluation cases.
+@derive(Eq, Show, std.Json)
+pub struct Cases {
+    pub name: str
+    pub items: Vec<Case> = []
+}
+
+/// Decodes a `Cases` suite from JSON.
+pub fn Cases.from_json(text: str) -> Cases fails { std.json.Bad } {
+    std.json.decode<Cases>(text)?
+}
+
+/// Encodes a `Cases` suite as JSON.
+pub fn Cases.to_json(cases: Cases) -> str {
+    std.json.encode(cases)
+}
+
+/// Recorded outputs and scores for one evaluation case across two agents.
+@derive(Eq, Show, std.Json)
+pub struct CaseScore {
+    pub id: str
+    pub output_a: str
+    pub output_b: str
+    pub score_a: f64
+    pub score_b: f64
+}
+
+/// Aggregate comparison summary between two agents over a `Cases` suite.
+@derive(Eq, Show, std.Json)
+pub struct Comparison {
+    pub name: str
+    pub mean_a: f64
+    pub mean_b: f64
+    pub winner: str
+    pub cases: Vec<CaseScore>
+}
+
+/// Runs agents `a` and `b` on every case in isolated durable runs and compares their mean scores.
+pub fn compare(
+    a: Agent,
+    b: Agent,
+    model: ai.Model,
+    cases: Cases,
+    score: (str, str) -> f64,
+) -> Comparison needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error } {
+    let scores_a: Vec<f64> = []
+    let scores_b: Vec<f64> = []
+    let results: Vec<CaseScore> = []
+    for c in cases.items {
+        let out_a = bloody.run<str>("eval/${cases.name}/a/${c.id}") { r =>
+            a.ask(r, model, c.input)?
+        }?
+        let out_b = bloody.run<str>("eval/${cases.name}/b/${c.id}") { r =>
+            b.ask(r, model, c.input)?
+        }?
+        let sa = score(out_a, c.expected)
+        let sb = score(out_b, c.expected)
+        scores_a.push(sa)
+        scores_b.push(sb)
+        results.push(CaseScore {
+            id: c.id.clone(),
+            output_a: out_a,
+            output_b: out_b,
+            score_a: sa,
+            score_b: sb,
+        })
+    }
+    let mean_a = Score.average(scores_a)
+    let mean_b = Score.average(scores_b)
+    let winner = if mean_a > mean_b {
+        "a"
+    } else if mean_b > mean_a {
+        "b"
+    } else {
+        "tie"
+    }
+    Comparison {
+        name: cases.name.clone(),
+        mean_a,
+        mean_b,
+        winner,
+        cases: results,
+    }
+}

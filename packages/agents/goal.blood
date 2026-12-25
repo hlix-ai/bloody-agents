@@ -1,0 +1,88 @@
+/// Iterative goal pursuit with durable model and judge checkpoints.
+namespace bloody.agents
+
+/// Target objective, grading criteria and stopping threshold for `Agent.pursue`.
+@derive(Eq, Show, std.Json)
+pub struct Goal {
+    pub objective: str
+    pub criteria: str
+    pub target_score: f64 = 0.8
+    pub max_rounds: u64 = 3
+}
+
+/// Final answer, verdict, round count and whether `target_score` was achieved.
+@derive(Eq, Show, std.Json)
+pub struct GoalOutcome {
+    pub answer: str
+    pub verdict: Verdict
+    pub rounds: u64
+    pub achieved: bool
+}
+
+/// Repeatedly answers `goal.objective` and judges each reply until `target_score` is met or `max_rounds` ends.
+pub fn Agent.pursue(
+    agent: Agent,
+    r: bloody.Run,
+    model: ai.Model,
+    judge_model: ai.Model,
+    goal: Goal,
+) -> GoalOutcome needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error } {
+    if goal.max_rounds == 0 {
+        return GoalOutcome {
+            answer: "",
+            verdict: Verdict { score: 0.0, reason: "no rounds configured" },
+            rounds: 0,
+            achieved: false,
+        }
+    }
+    let feedback: str = ""
+    let best_answer: str = ""
+    let best_verdict = Verdict { score: 0.0, reason: "" }
+    let have_best: bool = false
+    for round in 0..goal.max_rounds {
+        let answer_step = "${agent.name}/goal-$round"
+        let answer = match r.saved<str>(answer_step)? {
+            .Some(saved_answer) => saved_answer,
+            .None => {
+                let chat = build_chat(agent, [])
+                if round == 0 {
+                    chat.user(goal.objective)
+                } else {
+                    chat.user("${goal.objective}\n\nPrevious feedback:\n$feedback\n\nRevise your answer to meet all criteria.")
+                }
+                let made = chat.send(model) { _ => {} }?.text
+                r.save(answer_step, made)?
+                made
+            },
+        }
+        let judge_step = "${agent.name}/judge-$round"
+        let verdict = match r.saved<Verdict>(judge_step)? {
+            .Some(saved_verdict) => saved_verdict,
+            .None => {
+                let made = Score.judge(judge_model, goal.objective, answer, goal.criteria)?
+                r.save(judge_step, made)?
+                made
+            },
+        }
+        if !have_best || verdict.score >= best_verdict.score {
+            best_answer = answer.clone()
+            best_verdict = verdict.clone()
+            have_best = true
+        }
+        if verdict.score >= goal.target_score {
+            return GoalOutcome {
+                answer,
+                verdict,
+                rounds: round + 1,
+                achieved: true,
+            }
+        }
+        feedback = verdict.reason.clone()
+    }
+    GoalOutcome {
+        answer: best_answer,
+        verdict: best_verdict,
+        rounds: goal.max_rounds,
+        achieved: false,
+    }
+}

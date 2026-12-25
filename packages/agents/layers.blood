@@ -1,4 +1,4 @@
-/// Composable `ai.Models` middleware layers for redaction, token budgets, caching and telemetry.
+/// Composable `ai.Models` middleware layers for redaction, token budgets, caching, fallback and telemetry.
 namespace bloody.agents
 
 /// Replaces occurrences of `words` with `[REDACTED]` in system instructions, user text and tool outputs.
@@ -63,6 +63,38 @@ pub layer Observe: ai.Models needs { ai.Models, bloody.Telemetry } {
             kind: "model.done",
             data: "input=${usage.input},output=${usage.output}",
         })
+    }
+}
+
+/// Retries a failed model call on `backup` when the primary fails with a transient error before emitting events.
+pub layer Fallback(backup: ai.Model): ai.Models needs { ai.Models } {
+    fn answer(model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        let emitted: bool = false
+        let outcome: Result<(), ai.Error> = try {
+            ai.Models.answer(model, chat) { move event =>
+                emitted = true
+                emit(move event)
+            }?
+        }
+        match move outcome {
+            .Ok(_) => {},
+            .Err(err) => {
+                if !emitted && is_fallback_error(err) {
+                    ai.Models.answer(backup, chat, emit)?
+                } else {
+                    fail err
+                }
+            },
+        }
+    }
+}
+
+priv fn is_fallback_error(err: ai.Error) -> bool {
+    match err {
+        ai.Error.Network { .. } => true,
+        ai.Error.Provider { .. } => true,
+        ai.Error.Interrupted => true,
+        _ => false,
     }
 }
 

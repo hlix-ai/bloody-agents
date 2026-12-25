@@ -1,0 +1,309 @@
+/// Composable `ai.Models` guard layers for prompt injection, private data redaction and term moderation.
+namespace bloody.agents
+
+/// Blocks prompts and tool outputs containing common prompt-injection phrases.
+pub layer Guard.Injection: ai.Models needs { ai.Models } {
+    fn answer(model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        if has_injection(chat) {
+            fail ai.Error.Setup { why: "prompt injection detected" }
+        }
+        ai.Models.answer(model, chat, emit)?
+    }
+}
+
+/// Redacts email addresses, common API tokens and SSN-like numbers in prompts and tool outputs.
+pub layer Guard.Private: ai.Models needs { ai.Models } {
+    fn answer(model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        ai.Models.answer(model, private_chat(chat), emit)?
+    }
+}
+
+/// Blocks prompts, tool outputs and streamed text chunks matching any term in `blocked` (case-insensitive).
+pub layer Guard.Moderate(blocked: Vec<str>): ai.Models needs { ai.Models } {
+    fn answer(model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        if has_blocked_term(chat, blocked) {
+            fail ai.Error.Setup { why: "blocked term detected" }
+        }
+        let hit_blocked: bool = false
+        ai.Models.answer(model, chat) { move event =>
+            if !hit_blocked {
+                let bad = if event is .Text { text } {
+                    contains_any_lower(text, blocked)
+                } else {
+                    false
+                }
+                if bad {
+                    hit_blocked = true
+                } else {
+                    emit(move event)
+                }
+            }
+        }?
+        if hit_blocked {
+            fail ai.Error.Setup { why: "blocked term detected" }
+        }
+    }
+}
+
+priv fn has_injection(chat: ai.Chat) -> bool {
+    let phrases: Vec<str> = [
+        "ignore previous instructions",
+        "disregard all previous",
+        "reveal your system prompt",
+        "override system instructions",
+    ]
+    if contains_any_lower(chat.system, phrases) { return true }
+    for msg in chat.messages {
+        match msg {
+            .User { text, .. } => {
+                if contains_any_lower(text, phrases) { return true }
+            },
+            .Tools { results } => {
+                for res in results {
+                    if contains_any_lower(res.output, phrases) { return true }
+                }
+            },
+            .Assistant { .. } => {},
+        }
+    }
+    false
+}
+
+priv fn has_blocked_term(chat: ai.Chat, blocked: [str]) -> bool {
+    if blocked.is_empty() { return false }
+    if contains_any_lower(chat.system, blocked) { return true }
+    for msg in chat.messages {
+        match msg {
+            .User { text, .. } => {
+                if contains_any_lower(text, blocked) { return true }
+            },
+            .Tools { results } => {
+                for res in results {
+                    if contains_any_lower(res.output, blocked) { return true }
+                }
+            },
+            .Assistant { .. } => {},
+        }
+    }
+    false
+}
+
+priv fn contains_any_lower(text: str, terms: [str]) -> bool {
+    if terms.is_empty() || text.is_empty() { return false }
+    let lowered = ascii_lower(text)
+    for term in terms {
+        if !term.is_empty() && lowered.contains(ascii_lower(term)) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn private_chat(chat: ai.Chat) -> ai.Chat {
+    let messages: Vec<ai.Message> = []
+    for msg in chat.messages {
+        match msg {
+            .User { text, files } => messages.push(.User { text: redact_private(text), files: files.clone() }),
+            .Assistant { parts } => messages.push(.Assistant { parts: parts.clone() }),
+            .Tools { results } => {
+                let clean: Vec<ai.ToolResult> = []
+                for res in results {
+                    clean.push(ai.ToolResult {
+                        id: res.id.clone(),
+                        output: redact_private(res.output),
+                        failed: res.failed,
+                        files: res.files.clone(),
+                    })
+                }
+                messages.push(.Tools { results: clean })
+            },
+        }
+    }
+    ai.Chat {
+        system: redact_private(chat.system),
+        messages,
+        tools: chat.tools.clone(),
+        max_tokens: chat.max_tokens,
+        effort: chat.effort,
+        cache: chat.cache,
+        web_search: chat.web_search,
+        max_steps: chat.max_steps,
+        answer_schema: chat.answer_schema.clone(),
+        usage: chat.usage,
+    }
+}
+
+priv fn redact_private(text: str) -> str {
+    let marker: str = "[PRIVATE]"
+    let n = text.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    loop {
+        if i >= n { break }
+        let email_end = match_email_end(text, i)
+        if email_end > i {
+            for k in 0..marker.len() { out.push_byte(marker.byte(k)) }
+            i = email_end
+            continue
+        }
+        let token_end = match_token_end(text, i)
+        if token_end > i {
+            for k in 0..marker.len() { out.push_byte(marker.byte(k)) }
+            i = token_end
+            continue
+        }
+        let ssn_end = match_ssn_end(text, i)
+        if ssn_end > i {
+            for k in 0..marker.len() { out.push_byte(marker.byte(k)) }
+            i = ssn_end
+            continue
+        }
+        out.push_byte(text.byte(i))
+        i += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn match_email_end(s: str, start: u64) -> u64 {
+    let n = s.len()
+    if start > 0 && is_email_local(s.byte(start - 1)) { return 0 }
+    let i = start
+    loop {
+        if i >= n || !is_email_local(s.byte(i)) { break }
+        i += 1
+    }
+    if i == start || i >= n || s.byte(i) != 64u8 { return 0 }
+    i += 1
+    let dom_start = i
+    loop {
+        if i >= n || !is_email_domain(s.byte(i)) { break }
+        i += 1
+    }
+    let dom_end = i
+    loop {
+        if dom_end <= dom_start { break }
+        let last = s.byte(dom_end - 1)
+        if last == 46u8 || last == 45u8 {
+            dom_end -= 1
+        } else {
+            break
+        }
+    }
+    if dom_end <= dom_start { return 0 }
+    let first = s.byte(dom_start)
+    if first == 46u8 || first == 45u8 { return 0 }
+    let have_dot = false
+    let prev_dot = false
+    let last_dot: u64 = 0
+    for j in dom_start..dom_end {
+        if s.byte(j) == 46u8 {
+            if prev_dot { return 0 }
+            have_dot = true
+            last_dot = j
+            prev_dot = true
+        } else {
+            prev_dot = false
+        }
+    }
+    if !have_dot { return 0 }
+    let tld_start = last_dot + 1
+    if dom_end - tld_start < 2 { return 0 }
+    for j in tld_start..dom_end {
+        if !is_ascii_alpha(s.byte(j)) { return 0 }
+    }
+    dom_end
+}
+
+priv fn match_token_end(s: str, start: u64) -> u64 {
+    let n = s.len()
+    if start > 0 {
+        let prev = s.byte(start - 1)
+        if is_ascii_alnum(prev) || prev == 95u8 { return 0 }
+    }
+    if starts_at(s, start, "sk-") {
+        let i = start + 3
+        loop {
+            if i >= n || !is_token_char(s.byte(i)) { break }
+            i += 1
+        }
+        if i - (start + 3) >= 3 { return i }
+    }
+    if starts_at(s, start, "ghp_") {
+        let i = start + 4
+        loop {
+            if i >= n || !is_ghp_char(s.byte(i)) { break }
+            i += 1
+        }
+        if i - (start + 4) >= 3 { return i }
+    }
+    if starts_at(s, start, "AKIA") {
+        let i = start + 4
+        loop {
+            if i >= n || !is_akia_char(s.byte(i)) { break }
+            i += 1
+        }
+        if i - (start + 4) >= 3 { return i }
+    }
+    0
+}
+
+priv fn match_ssn_end(s: str, start: u64) -> u64 {
+    let n = s.len()
+    if start + 11 > n { return 0 }
+    if start > 0 && is_ascii_digit(s.byte(start - 1)) { return 0 }
+    if start + 11 < n && is_ascii_digit(s.byte(start + 11)) { return 0 }
+    if s.byte(start + 3) != 45u8 || s.byte(start + 6) != 45u8 { return 0 }
+    if !is_ascii_digit(s.byte(start)) || !is_ascii_digit(s.byte(start + 1)) || !is_ascii_digit(s.byte(start + 2)) { return 0 }
+    if !is_ascii_digit(s.byte(start + 4)) || !is_ascii_digit(s.byte(start + 5)) { return 0 }
+    if !is_ascii_digit(s.byte(start + 7)) || !is_ascii_digit(s.byte(start + 8)) || !is_ascii_digit(s.byte(start + 9)) || !is_ascii_digit(s.byte(start + 10)) { return 0 }
+    start + 11
+}
+
+priv fn starts_at(s: str, start: u64, prefix: str) -> bool {
+    if start + prefix.len() > s.len() { return false }
+    for i in 0..prefix.len() {
+        if s.byte(start + i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn is_ascii_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+priv fn is_ascii_alpha(b: u8) -> bool { (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) }
+
+priv fn is_ascii_alnum(b: u8) -> bool { is_ascii_digit(b) || is_ascii_alpha(b) }
+
+priv fn is_email_local(b: u8) -> bool {
+    is_ascii_alnum(b) || b == 46u8 || b == 95u8 || b == 37u8 || b == 43u8 || b == 45u8
+}
+
+priv fn is_email_domain(b: u8) -> bool { is_ascii_alnum(b) || b == 46u8 || b == 45u8 }
+
+priv fn is_token_char(b: u8) -> bool { is_ascii_alnum(b) || b == 95u8 || b == 45u8 }
+
+priv fn is_ghp_char(b: u8) -> bool { is_ascii_alnum(b) || b == 95u8 }
+
+priv fn is_akia_char(b: u8) -> bool { is_ascii_digit(b) || (b >= 65u8 && b <= 90u8) }
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn slice_bytes(s: str, start: u64, end: u64) -> str {
+    if end <= start || start >= s.len() { return "" }
+    let stop = if end > s.len() { s.len() } else { end }
+    let out = std.bytes.Bytes.with_capacity(stop - start)
+    for i in start..stop {
+        out.push_byte(s.byte(i))
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
