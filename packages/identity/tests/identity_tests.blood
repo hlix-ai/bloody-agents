@@ -1,0 +1,166 @@
+namespace bloody.identity
+
+test "sha256_hex matches RFC 6234 empty, single-block and multi-block vectors" {
+    assert sha256_hex(std.bytes.of_str("")) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256_hex(std.bytes.of_str("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sha256_hex(std.bytes.of_str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+}
+
+test "hmac_sha256_hex matches RFC 4231 test cases for short and oversized keys" {
+    assert hmac_sha256_hex(
+        std.bytes.of_str("Jefe"),
+        std.bytes.of_str("what do ya want for nothing?"),
+    ) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+
+    let long_key: Vec<u8> = Vec.filled(131, 0xaau8)
+    assert hmac_sha256_hex(
+        long_key,
+        std.bytes.of_str("Test Using Larger Than Block-Size Key - Hash Key First"),
+    ) == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+}
+
+test "constant_time_eq compares equal, mismatched and different-length strings" {
+    assert constant_time_eq("", "")
+    assert constant_time_eq("abc123", "abc123")
+    assert !constant_time_eq("abc123", "xbc123")
+    assert !constant_time_eq("abc123", "abc124")
+    assert !constant_time_eq("abc", "abcd")
+}
+
+test "issue_claim and verify_claim accept valid claims and reject tampering, wrong secret and expiry" {
+    let agent = AgentIdentity {
+        id: "agent-alpha",
+        issuer: "control-plane",
+        roles: ["reader", "ops"],
+    }
+
+    let claim = provide { HmacIdentity("signing-secret-1") } {
+        let issued = issue_claim(agent, 1000u64, 5000u64, "nonce-42")
+        let verified = verify_claim(issued, 5999u64)?
+        assert verified == agent
+
+        let expired_res: Result<AgentIdentity, IdentityError> = try verify_claim(issued, 6000u64)
+        assert expired_res == .Err(IdentityError.Expired { now_ms: 6000u64, expires_at_ms: 6000u64 })
+
+        let tampered = SignedClaim {
+            agent_id: issued.agent_id.clone(),
+            issuer: issued.issuer.clone(),
+            roles: ["admin"],
+            issued_at_ms: issued.issued_at_ms,
+            expires_at_ms: issued.expires_at_ms,
+            nonce: issued.nonce.clone(),
+            signature: issued.signature.clone(),
+        }
+        let tampered_res: Result<AgentIdentity, IdentityError> = try verify_claim(tampered, 2000u64)
+        assert tampered_res == .Err(IdentityError.InvalidSignature)
+
+        let empty_id = SignedClaim {
+            agent_id: "",
+            issuer: issued.issuer.clone(),
+            roles: issued.roles.clone(),
+            issued_at_ms: issued.issued_at_ms,
+            expires_at_ms: issued.expires_at_ms,
+            nonce: issued.nonce.clone(),
+            signature: issued.signature.clone(),
+        }
+        let malformed_res: Result<AgentIdentity, IdentityError> = try verify_claim(empty_id, 2000u64)
+        assert malformed_res == .Err(IdentityError.Malformed { why: "agent_id must not be empty" })
+
+        issued
+    }
+
+    provide { HmacIdentity("different-secret") } {
+        let wrong_secret_res: Result<AgentIdentity, IdentityError> = try verify_claim(claim, 2000u64)
+        assert wrong_secret_res == .Err(IdentityError.InvalidSignature)
+    }
+}
+
+test "SignedAgentAuth integrates with bloody.serve.dispatch_authed" {
+    let reader = AgentIdentity { id: "agent-reader", issuer: "control-plane", roles: ["reader"] }
+    let admin = AgentIdentity { id: "agent-admin", issuer: "control-plane", roles: ["admin"] }
+
+    provide { bloody.Storage.Memory, HmacIdentity("edge-secret") } {
+        let reader_claim = issue_claim(reader, 1000u64, 1000u64, "n-1")
+        let admin_claim = issue_claim(admin, 1000u64, 1000u64, "n-2")
+        let forged_claim = SignedClaim {
+            agent_id: admin_claim.agent_id.clone(),
+            issuer: admin_claim.issuer.clone(),
+            roles: admin_claim.roles.clone(),
+            issued_at_ms: admin_claim.issued_at_ms,
+            expires_at_ms: admin_claim.expires_at_ms,
+            nonce: "n-tampered",
+            signature: admin_claim.signature.clone(),
+        }
+
+        let reader_header = std.json.encode(reader_claim)
+        let admin_header = std.json.encode(admin_claim)
+        let forged_header = std.json.encode(forged_claim)
+
+        provide { SignedAgentAuth(1500u64) } {
+            let missing = bloody.serve.dispatch_authed(
+                bloody.serve.Request { method: .POST, path: "/runs/id-1" },
+                .Some("admin"),
+            ) { _p, _id, _body => .Ok("") }
+            assert missing.status == 401
+
+            let invalid_sig = bloody.serve.dispatch_authed(
+                bloody.serve.Request {
+                    method: .POST,
+                    path: "/runs/id-1",
+                    headers: [bloody.serve.Header { name: "X-Agent-Claim", value: forged_header }],
+                },
+                .Some("admin"),
+            ) { _p, _id, _body => .Ok("") }
+            assert invalid_sig.status == 401
+
+            let malformed_json = bloody.serve.dispatch_authed(
+                bloody.serve.Request {
+                    method: .POST,
+                    path: "/runs/id-1",
+                    headers: [bloody.serve.Header { name: "X-Agent-Claim", value: "not-json" }],
+                },
+                .Some("admin"),
+            ) { _p, _id, _body => .Ok("") }
+            assert malformed_json.status == 401
+
+            let wrong_role = bloody.serve.dispatch_authed(
+                bloody.serve.Request {
+                    method: .POST,
+                    path: "/runs/id-1",
+                    headers: [bloody.serve.Header { name: "X-Agent-Claim", value: reader_header }],
+                },
+                .Some("admin"),
+            ) { _p, _id, _body => .Ok("") }
+            assert wrong_role.status == 403
+
+            let allowed = bloody.serve.dispatch_authed(
+                bloody.serve.Request {
+                    method: .POST,
+                    path: "/runs/id-1",
+                    headers: [bloody.serve.Header { name: "X-Agent-Claim", value: admin_header.clone() }],
+                    body: "ok",
+                },
+                .Some("admin"),
+            ) { principal, _id, body => .Ok("${principal.id}:$body") }
+            assert allowed.status == 200
+            let reply = std.json.decode<bloody.serve.RunReply>(allowed.body)?
+            assert reply == bloody.serve.RunReply {
+                id: "id-1",
+                status: "done",
+                output: .Some("agent-admin:ok"),
+            }
+        }
+
+        provide { SignedAgentAuth(2000u64) } {
+            let expired = bloody.serve.dispatch_authed(
+                bloody.serve.Request {
+                    method: .POST,
+                    path: "/runs/id-2",
+                    headers: [bloody.serve.Header { name: "X-Agent-Claim", value: admin_header }],
+                },
+                .Some("admin"),
+            ) { _p, _id, _body => .Ok("") }
+            assert expired.status == 401
+        }
+    }
+}
