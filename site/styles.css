@@ -851,9 +851,9 @@ td code, th code, p code, li code {
   border-color: var(--border-hover);
 }
 .brand-by-hlix img {
-  height: 12px;
+  height: 14px;
   width: auto;
-  max-width: 48px;
+  max-width: 56px;
   display: block;
 }
 .hero-mark {
