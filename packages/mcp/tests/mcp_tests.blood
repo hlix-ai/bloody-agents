@@ -1,0 +1,363 @@
+namespace bloody.mcp
+
+priv fn sample_info() -> ServerInfo {
+    ServerInfo { name: "demo-mcp", version: "1.0.0" }
+}
+
+priv fn sample_tools() -> Vec<ToolDef> {
+    [
+        ToolDef {
+            name: "echo",
+            description: "Echoes the provided message",
+            input_schema: r#"{"type":"object","properties":{"message":{"type":"string"}},"required":["message"]}"#,
+        },
+        ToolDef {
+            name: "fail_tool",
+            description: "Returns a tool error",
+        },
+    ]
+}
+
+priv fn dispatch_sample_tool(name: str, args_json: str) -> Result<ToolCallResult, str> {
+    if name == "echo" {
+        return .Ok(ToolCallResult.text("echo:$args_json"))
+    }
+    if name == "fail_tool" {
+        return .Err("boom")
+    }
+    .Err("unknown tool: $name")
+}
+
+priv layer LocalMcpTransport: McpTransport {
+    fn send(json_rpc: str) -> Option<str> {
+        handle_rpc(json_rpc, sample_info(), sample_tools()) { name, args_json =>
+            dispatch_sample_tool(name, args_json)
+        }
+    }
+}
+
+test "initialize handshake returns protocol info and notifications return none" {
+    let init_req = r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{}}"#
+    let reply = handle_rpc(init_req, sample_info(), sample_tools()) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    let .Some(body) = reply else {
+        assert false
+        return
+    }
+    let doc = std.json.Value.parse(body)?
+    if doc.get_view("jsonrpc") is .Some(v) {
+        assert v.as_str() == .Some("2.0")
+    } else {
+        assert false
+    }
+    if doc.get_view("id") is .Some(v) {
+        assert v.as_i64() == .Some(7)
+    } else {
+        assert false
+    }
+    let .Some(result) = doc.get_view("result") else {
+        assert false
+        return
+    }
+    if result.get_view("protocolVersion") is .Some(v) {
+        assert v.as_str() == .Some(PROTOCOL_VERSION)
+    } else {
+        assert false
+    }
+    if result.get_view("capabilities") is .Some(caps) {
+        if caps.get_view("tools") is .Some(tools_cap) {
+            assert tools_cap.is_object()
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+    if result.get_view("serverInfo") is .Some(srv) {
+        if srv.get_view("name") is .Some(v) {
+            assert v.as_str() == .Some("demo-mcp")
+        } else {
+            assert false
+        }
+        if srv.get_view("version") is .Some(v) {
+            assert v.as_str() == .Some("1.0.0")
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+
+    let notif = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+    let notif_reply = handle_rpc(notif, sample_info(), sample_tools()) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    assert notif_reply is .None
+
+    let notif_with_id = r#"{"jsonrpc":"2.0","id":9,"method":"notifications/initialized"}"#
+    let notif_with_id_reply = handle_rpc(notif_with_id, sample_info(), sample_tools()) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    assert notif_with_id_reply is .None
+
+    let other_notif = r#"{"jsonrpc":"2.0","method":"notifications/progress"}"#
+    let other_notif_reply = handle_rpc(other_notif, sample_info(), sample_tools()) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    assert other_notif_reply is .None
+}
+
+test "tools/list returns tool definitions with parsed inputSchema" {
+    let req = r#"{"jsonrpc":"2.0","id":"list-1","method":"tools/list"}"#
+    let reply = handle_rpc(req, sample_info(), sample_tools()) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    let .Some(body) = reply else {
+        assert false
+        return
+    }
+    let doc = std.json.Value.parse(body)?
+    if doc.get_view("id") is .Some(v) {
+        assert v.as_str() == .Some("list-1")
+    } else {
+        assert false
+    }
+    let .Some(result) = doc.get_view("result") else {
+        assert false
+        return
+    }
+    let .Some(tools) = result.get_view("tools") else {
+        assert false
+        return
+    }
+    assert tools.is_array()
+    assert tools.len() == 2
+    let .Some(first) = tools.at_view(0) else {
+        assert false
+        return
+    }
+    if first.get_view("name") is .Some(v) {
+        assert v.as_str() == .Some("echo")
+    } else {
+        assert false
+    }
+    if first.get_view("description") is .Some(v) {
+        assert v.as_str() == .Some("Echoes the provided message")
+    } else {
+        assert false
+    }
+    let .Some(schema) = first.get_view("inputSchema") else {
+        assert false
+        return
+    }
+    assert schema.is_object()
+    if schema.get_view("type") is .Some(v) {
+        assert v.as_str() == .Some("object")
+    } else {
+        assert false
+    }
+}
+
+test "tools/call handles success and error results" {
+    let ok_req = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"message":"hi"}}}"#
+    let ok_reply = handle_rpc(ok_req, sample_info(), sample_tools()) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    let .Some(ok_body) = ok_reply else {
+        assert false
+        return
+    }
+    let ok_doc = std.json.Value.parse(ok_body)?
+    let .Some(ok_result) = ok_doc.get_view("result") else {
+        assert false
+        return
+    }
+    if ok_result.get_view("isError") is .Some(v) {
+        assert v.as_bool() == .Some(false)
+    } else {
+        assert false
+    }
+    let .Some(ok_content) = ok_result.get_view("content") else {
+        assert false
+        return
+    }
+    let .Some(ok_item) = ok_content.at_view(0) else {
+        assert false
+        return
+    }
+    if ok_item.get_view("type") is .Some(v) {
+        assert v.as_str() == .Some("text")
+    } else {
+        assert false
+    }
+    if ok_item.get_view("text") is .Some(v) {
+        assert v.as_str() == .Some(r#"echo:{"message":"hi"}"#)
+    } else {
+        assert false
+    }
+
+    let err_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fail_tool"}}"#
+    let err_reply = handle_rpc(err_req, sample_info(), sample_tools()) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    let .Some(err_body) = err_reply else {
+        assert false
+        return
+    }
+    let err_doc = std.json.Value.parse(err_body)?
+    let .Some(err_result) = err_doc.get_view("result") else {
+        assert false
+        return
+    }
+    if err_result.get_view("isError") is .Some(v) {
+        assert v.as_bool() == .Some(true)
+    } else {
+        assert false
+    }
+    let .Some(err_content) = err_result.get_view("content") else {
+        assert false
+        return
+    }
+    let .Some(err_item) = err_content.at_view(0) else {
+        assert false
+        return
+    }
+    if err_item.get_view("text") is .Some(v) {
+        assert v.as_str() == .Some("boom")
+    } else {
+        assert false
+    }
+}
+
+test "handle_rpc returns standard JSON-RPC errors" {
+    let bad_reply = handle_rpc("{not json", sample_info(), sample_tools()) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    let .Some(bad_body) = bad_reply else {
+        assert false
+        return
+    }
+    let bad_doc = std.json.Value.parse(bad_body)?
+    if bad_doc.get_view("id") is .Some(v) {
+        assert v.is_null()
+    } else {
+        assert false
+    }
+    let .Some(bad_err) = bad_doc.get_view("error") else {
+        assert false
+        return
+    }
+    if bad_err.get_view("code") is .Some(v) {
+        assert v.as_i64() == .Some(-32700)
+    } else {
+        assert false
+    }
+
+    let missing_name_req = r#"{"jsonrpc":"2.0","id":null,"method":"tools/call","params":{}}"#
+    let missing_reply = handle_rpc(missing_name_req, sample_info(), sample_tools()) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    let .Some(missing_body) = missing_reply else {
+        assert false
+        return
+    }
+    let missing_doc = std.json.Value.parse(missing_body)?
+    if missing_doc.get_view("id") is .Some(v) {
+        assert v.is_null()
+    } else {
+        assert false
+    }
+    let .Some(missing_err) = missing_doc.get_view("error") else {
+        assert false
+        return
+    }
+    if missing_err.get_view("code") is .Some(v) {
+        assert v.as_i64() == .Some(-32602)
+    } else {
+        assert false
+    }
+
+    let unknown_req = r#"{"jsonrpc":"2.0","id":"u1","method":"resources/list"}"#
+    let unknown_reply = handle_rpc(unknown_req, sample_info(), sample_tools()) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    let .Some(unknown_body) = unknown_reply else {
+        assert false
+        return
+    }
+    let unknown_doc = std.json.Value.parse(unknown_body)?
+    if unknown_doc.get_view("id") is .Some(v) {
+        assert v.as_str() == .Some("u1")
+    } else {
+        assert false
+    }
+    let .Some(unknown_err) = unknown_doc.get_view("error") else {
+        assert false
+        return
+    }
+    if unknown_err.get_view("code") is .Some(v) {
+        assert v.as_i64() == .Some(-32601)
+    } else {
+        assert false
+    }
+}
+
+test "handle_http maps requests to 200, notifications to 202, and other routes to 404" {
+    let ok = handle_http(
+        bloody.serve.Request {
+            method: .POST,
+            path: "/mcp",
+            body: r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        },
+        sample_info(),
+        sample_tools(),
+    ) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    assert ok.status == 200
+    assert ok.headers.len() == 1
+    assert ok.headers[0].name == "content-type" && ok.headers[0].value == "application/json"
+    assert ok.body.contains(r#""name":"echo""#)
+
+    let accepted = handle_http(
+        bloody.serve.Request {
+            method: .POST,
+            path: "/mcp",
+            body: r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        },
+        sample_info(),
+        sample_tools(),
+    ) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    assert accepted.status == 202
+    assert accepted.body == ""
+
+    let missing = handle_http(
+        bloody.serve.Request { method: .GET, path: "/other" },
+        sample_info(),
+        sample_tools(),
+    ) { name, args_json =>
+        dispatch_sample_tool(name, args_json)
+    }
+    assert missing.status == 404
+}
+
+test "McpClient lists and calls tools over McpTransport" {
+    provide { LocalMcpTransport } {
+        let tools = McpClient.list_tools()
+        assert tools.len() == 2
+        assert tools[0].name == "echo"
+        assert tools[0].description == "Echoes the provided message"
+        let schema_doc = std.json.Value.parse(tools[0].input_schema)?
+        assert schema_doc.is_object()
+        assert tools[1].name == "fail_tool"
+
+        let ok = McpClient.call_tool("echo", r#"{"message":"ping"}"#)
+        assert ok == .Ok(ToolCallResult.text(r#"echo:{"message":"ping"}"#))
+
+        let failed = McpClient.call_tool("fail_tool", "{}")
+        assert failed == .Ok(ToolCallResult.error("boom"))
+    }
+}

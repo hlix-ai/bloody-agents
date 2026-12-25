@@ -1,0 +1,388 @@
+/// Plain-value Model Context Protocol (MCP) JSON-RPC 2.0 server, HTTP adapter and client.
+namespace bloody.mcp
+
+/// MCP protocol version advertised during `initialize`.
+pub const PROTOCOL_VERSION: str = "2024-11-05"
+
+/// Server identity reported during the MCP `initialize` handshake.
+@derive(Eq, Show, std.Json)
+pub struct ServerInfo {
+    pub name: str,
+    pub version: str,
+}
+
+/// Tool definition exposed by `tools/list` and returned by `McpClient.list_tools`.
+@derive(Eq, Show, std.Json)
+pub struct ToolDef {
+    pub name: str,
+    pub description: str,
+    pub input_schema: str = r#"{"type":"object"}"#,
+}
+
+/// One content item inside a `ToolCallResult`.
+@derive(Eq, Show, std.Json)
+pub struct ToolContent {
+    pub kind: str = "text",
+    pub text: str,
+}
+
+/// Outcome returned by a tool handler or `McpClient.call_tool`.
+@derive(Eq, Show, std.Json)
+pub struct ToolCallResult {
+    pub content: Vec<ToolContent>,
+    pub is_error: bool = false,
+}
+
+/// Namespace holder for MCP client helpers backed by `McpTransport`.
+@derive(Copy, Eq, Show)
+pub struct McpClient {}
+
+/// Transport used by `McpClient` to exchange JSON-RPC 2.0 messages with an MCP server.
+pub shareable service McpTransport {
+    fn send(json_rpc: str) -> Option<str>
+}
+
+priv enum RpcId {
+    Null,
+    Int { value: i64 },
+    UInt { value: u64 },
+    Float { value: f64 },
+    Text { value: str },
+}
+
+/// Builds a successful single-text `ToolCallResult`.
+pub fn ToolCallResult.text(text: str) -> ToolCallResult {
+    ToolCallResult {
+        content: [ToolContent { kind: "text", text: text.clone() }],
+        is_error: false,
+    }
+}
+
+/// Builds an error single-text `ToolCallResult` with `is_error` set to `true`.
+pub fn ToolCallResult.error(message: str) -> ToolCallResult {
+    ToolCallResult {
+        content: [ToolContent { kind: "text", text: message.clone() }],
+        is_error: true,
+    }
+}
+
+/// Handles one MCP JSON-RPC 2.0 message.
+/// Returns `.None` for notifications and `.Some(json)` for requests and parse errors.
+pub fn handle_rpc(
+    body: str,
+    info: ServerInfo,
+    tools: [ToolDef],
+    on_call: (str, str) -> Result<ToolCallResult, str>,
+) -> Option<str> {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(body)
+    let val = match parsed {
+        .Ok(v) => v,
+        .Err(std.json.Bad { .. }) => return .Some(rpc_error(.Null, -32700, "parse error")),
+    }
+    if !val.is_object() {
+        return .Some(rpc_error(.Null, -32600, "invalid request"))
+    }
+    let id = parse_id(val)
+    let method = match val.get_view("method") {
+        .Some(m) => m.as_str() ?? "",
+        .None => "",
+    }
+    if method == "notifications/initialized" {
+        return .None
+    }
+    let .Some(req_id) = id else { return .None }
+    if method.is_empty() {
+        return .Some(rpc_error(req_id, -32600, "invalid request"))
+    }
+    if method == "initialize" {
+        return .Some(initialize_response(req_id, info))
+    }
+    if method == "tools/list" {
+        return .Some(tools_list_response(req_id, tools))
+    }
+    if method == "tools/call" {
+        let .Some(params) = val.get_view("params") else {
+            return .Some(rpc_error(req_id, -32602, "invalid params"))
+        }
+        let .Some(name_view) = params.get_view("name") else {
+            return .Some(rpc_error(req_id, -32602, "invalid params"))
+        }
+        let .Some(name) = name_view.as_str() else {
+            return .Some(rpc_error(req_id, -32602, "invalid params"))
+        }
+        if name.is_empty() {
+            return .Some(rpc_error(req_id, -32602, "invalid params"))
+        }
+        let args_json = match params.get_view("arguments") {
+            .Some(a) => a.encode(),
+            .None => "{}",
+        }
+        let outcome = on_call(name, args_json)
+        return .Some(tool_call_response(req_id, outcome))
+    }
+    .Some(rpc_error(req_id, -32601, "method not found"))
+}
+
+/// Adapts `handle_rpc` to `POST /mcp`.
+/// Returns `202` with an empty body for notifications, `200 application/json` for replies, and `404` otherwise.
+pub fn handle_http(
+    req: bloody.serve.Request,
+    info: ServerInfo,
+    tools: [ToolDef],
+    on_call: (str, str) -> Result<ToolCallResult, str>,
+) -> bloody.serve.Response {
+    if req.method != .POST {
+        return bloody.serve.Response.error(404, "not found")
+    }
+    if bloody.serve.match_path("/mcp", req.path) is .None {
+        return bloody.serve.Response.error(404, "not found")
+    }
+    match handle_rpc(req.body, info, tools, on_call) {
+        .None => bloody.serve.Response { status: 202 },
+        .Some(json) => bloody.serve.Response {
+            status: 200,
+            headers: [bloody.serve.Header { name: "content-type", value: "application/json" }],
+            body: json,
+        },
+    }
+}
+
+/// Sends a `tools/list` request over `McpTransport` and decodes `result.tools`.
+pub fn McpClient.list_tools() -> Vec<ToolDef> needs { McpTransport } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_i64("id", 1)
+    w.field_str("method", "tools/list")
+    w.end_object()
+    let req = std.json.Writer.finish(move w)
+    let .Some(reply) = McpTransport.send(req) else { return [] }
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(reply)
+    let root = match parsed {
+        .Ok(v) => v,
+        .Err(std.json.Bad { .. }) => return [],
+    }
+    let .Some(result) = root.get_view("result") else { return [] }
+    let .Some(list) = result.get_view("tools") else { return [] }
+    if !list.is_array() {
+        return []
+    }
+    let out: Vec<ToolDef> = []
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { continue }
+        let name = match item.get_view("name") {
+            .Some(v) => v.as_str() ?? "",
+            .None => "",
+        }
+        if name.is_empty() {
+            continue
+        }
+        let description = match item.get_view("description") {
+            .Some(v) => v.as_str() ?? "",
+            .None => "",
+        }
+        let input_schema = match item.get_view("inputSchema") {
+            .Some(v) => v.encode(),
+            .None => r#"{"type":"object"}"#,
+        }
+        out.push(ToolDef { name, description, input_schema })
+    }
+    out
+}
+
+/// Sends a `tools/call` request over `McpTransport` and decodes `result` or `error`.
+pub fn McpClient.call_tool(name: str, args_json: str) -> Result<ToolCallResult, str> needs { McpTransport } {
+    let raw_args = if args_json.trim().is_empty() { "{}" } else { args_json.clone() }
+    let parsed_args: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(raw_args)
+    let args_val = match parsed_args {
+        .Ok(v) => v,
+        .Err(bad) => return .Err("invalid tool arguments JSON: $bad"),
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_i64("id", 1)
+    w.field_str("method", "tools/call")
+    w.key("params")
+    w.begin_object()
+    w.field_str("name", name)
+    w.field<std.json.Value>("arguments", args_val)
+    w.end_object()
+    w.end_object()
+    let req = std.json.Writer.finish(move w)
+    let .Some(reply) = McpTransport.send(req) else {
+        return .Err("MCP transport returned no response")
+    }
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(reply)
+    let root = match parsed {
+        .Ok(v) => v,
+        .Err(bad) => return .Err("invalid MCP response JSON: $bad"),
+    }
+    if root.get_view("error") is .Some(err_obj) {
+        let err_msg = match err_obj.get_view("message") {
+            .Some(v) => v.as_str() ?? "MCP error",
+            .None => "MCP error",
+        }
+        return .Err(err_msg)
+    }
+    let .Some(result) = root.get_view("result") else {
+        return .Err("MCP response missing result")
+    }
+    let is_error = match result.get_view("isError") {
+        .Some(v) => v.as_bool() ?? false,
+        .None => false,
+    }
+    let content: Vec<ToolContent> = []
+    if result.get_view("content") is .Some(items) {
+        if items.is_array() {
+            for i in 0..items.len() {
+                let .Some(entry) = items.at_view(i) else { continue }
+                let kind = match entry.get_view("type") {
+                    .Some(v) => v.as_str() ?? "text",
+                    .None => "text",
+                }
+                let text = match entry.get_view("text") {
+                    .Some(v) => v.as_str() ?? "",
+                    .None => "",
+                }
+                content.push(ToolContent { kind, text })
+            }
+        }
+    }
+    .Ok(ToolCallResult { content, is_error })
+}
+
+priv fn parse_id(val: std.json.Value) -> Option<RpcId> {
+    let .Some(id_view) = val.get_view("id") else { return .None }
+    if id_view.is_null() {
+        return .Some(.Null)
+    }
+    if id_view.as_str() is .Some(s) {
+        return .Some(.Text { value: s })
+    }
+    if id_view.as_i64() is .Some(n) {
+        return .Some(.Int { value: n })
+    }
+    if id_view.as_u64() is .Some(u) {
+        return .Some(.UInt { value: u })
+    }
+    if id_view.as_f64() is .Some(f) {
+        return .Some(.Float { value: f })
+    }
+    .Some(.Null)
+}
+
+priv fn write_id(mut w: std.json.Writer, id: RpcId) {
+    match id {
+        .Null => w.field_null("id"),
+        .Int { value } => w.field_i64("id", value),
+        .UInt { value } => w.field_u64("id", value),
+        .Float { value } => w.field_f64("id", value),
+        .Text { value } => w.field_str("id", value),
+    }
+}
+
+priv fn initialize_response(id: RpcId, info: ServerInfo) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    write_id(mut w, id)
+    w.key("result")
+    w.begin_object()
+    w.field_str("protocolVersion", PROTOCOL_VERSION)
+    w.key("capabilities")
+    w.begin_object()
+    w.key("tools")
+    w.begin_object()
+    w.end_object()
+    w.end_object()
+    w.key("serverInfo")
+    w.begin_object()
+    w.field_str("name", info.name)
+    w.field_str("version", info.version)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn tools_list_response(id: RpcId, tools: [ToolDef]) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    write_id(mut w, id)
+    w.key("result")
+    w.begin_object()
+    w.key("tools")
+    w.begin_array()
+    for tool in tools {
+        w.begin_object()
+        w.field_str("name", tool.name)
+        w.field_str("description", tool.description)
+        let parsed_schema: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(tool.input_schema)
+        match parsed_schema {
+            .Ok(schema_val) => w.field<std.json.Value>("inputSchema", schema_val),
+            .Err(std.json.Bad { .. }) => {
+                w.key("inputSchema")
+                w.begin_object()
+                w.field_str("type", "object")
+                w.end_object()
+            },
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn tool_call_response(id: RpcId, outcome: Result<ToolCallResult, str>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    write_id(mut w, id)
+    w.key("result")
+    w.begin_object()
+    match outcome {
+        .Ok(res) => {
+            w.key("content")
+            w.begin_array()
+            for item in res.content {
+                w.begin_object()
+                w.field_str("type", item.kind)
+                w.field_str("text", item.text)
+                w.end_object()
+            }
+            w.end_array()
+            w.field_bool("isError", res.is_error)
+        },
+        .Err(msg) => {
+            w.key("content")
+            w.begin_array()
+            w.begin_object()
+            w.field_str("type", "text")
+            w.field_str("text", msg)
+            w.end_object()
+            w.end_array()
+            w.field_bool("isError", true)
+        },
+    }
+    w.end_object()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn rpc_error(id: RpcId, code: i64, message: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    write_id(mut w, id)
+    w.key("error")
+    w.begin_object()
+    w.field_i64("code", code)
+    w.field_str("message", message)
+    w.end_object()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
