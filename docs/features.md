@@ -7,7 +7,6 @@ Comparison of features from the [Mastra documentation](https://mastra.ai/docs) w
 | Mark | Meaning |
 | --- | --- |
 | **0.1**, **0.2**, **0.3** | Implemented and shipped in that release |
-| Later | Desired, not yet scheduled |
 | Not needed | Handled directly by Blood or Type O |
 | No | Out of scope |
 
@@ -39,8 +38,8 @@ Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood an
 | Skills | On-demand instructions | `Skill` (`Skill.select`, `Agent.with_skills`) | **0.2** |
 | Goals | Loops until an evaluator accepts | `Goal`, `agent.pursue(goal)` | **0.2** |
 | Code mode | Model writes a program calling tools | `Program`, gated by `bloody.verified` | **0.3** |
-| Voice | Speech input/output | `bloody.voice` | Later |
-| Browser | Web automation | `bloody.browser` | Later |
+| Voice | Speech input/output | `bloody.voice` (`Voice`, `Voice.Fake`, `listen_step`, `speak_step`) | **0.3** |
+| Browser | Web automation | `bloody.browser` (`Browser`, `Browser.Memory`, `Browser.Restrict`, `step`) | **0.3** |
 | Channels | Slack, Discord, Telegram webhooks | `bloody.channels` (`parse_*`, `handle_*`) | **0.3** |
 
 ## Workflows and graphs
@@ -103,8 +102,8 @@ Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood an
 | Client SDK | Browser/TypeScript client | `@bloody-agents/client` (`packages/client-ts`) with `Last-Event-ID` reconnect | **0.2** |
 | Authentication | Caller verification | `Auth` (`AllowAll`, `Bearer`), `dispatch_authed` | **0.2** |
 | Roles and permissions | Access control | `Policy`, `PolicyRule`, `dispatch_policy` (`bloody.serve`) | **0.3** |
-| Agent identity | Cryptographic agent identity | Later | Later |
-| A2A, ACP | Agent-to-agent protocols | `bloody.a2a` (`AgentCard`, `handle_a2a`, `A2aClient`); `bloody.acp` later | **0.3** |
+| Agent identity | Cryptographic agent identity | `bloody.identity` (`SignedClaim`, `HmacIdentity`, `SignedAgentAuth`, `issue_claim`, `verify_claim`) | **0.3** |
+| A2A, ACP | Agent-to-agent protocols | `bloody.a2a` (`AgentCard`, `handle_a2a`, `A2aClient`); `bloody.acp` (`handle_acp`, `AcpClient`, `Session`) | **0.3** |
 
 ## Evaluation and observability
 
@@ -131,7 +130,7 @@ Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood an
 | Sandbox | Isolated execution environment | `bloody.sandbox` (`Sandbox`, `Sandbox.DenyAll`, `Sandbox.Memory`) | **0.3** |
 | Filesystem tools | Reads and writes workspace files | `resolve_scoped`, `read_scoped`, `write_scoped`, `list_scoped` (`bloody.sandbox`) | **0.3** |
 | Language inspection | Looks up types and definitions | Not needed: `blood show` and `blood map` | **0.1** |
-| Computer use | GUI interaction | Later | Later |
+| Computer use | GUI interaction | `bloody.computer` (`Computer`, `Computer.Memory`, `Computer.Bounded`, `step`, `approved_step`) | **0.3** |
 
 ## Developer tooling
 

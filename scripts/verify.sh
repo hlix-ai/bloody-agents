@@ -25,6 +25,11 @@ LINT_TARGETS=(
   packages/studio
   packages/a2a
   packages/channels
+  packages/voice
+  packages/browser
+  packages/acp
+  packages/computer
+  packages/identity
   examples/support-agent
   examples/durable-workflow
   examples/eval-suite

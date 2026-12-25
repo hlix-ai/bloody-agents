@@ -21,7 +21,7 @@ Think of it as good manners, enforced by the type checker.
 
 ## Architecture at a glance
 
-Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `bloody.otel`, `bloody.search`, `bloody.mcp`, `bloody.a2a`, `bloody.channels`, and `bloody.studio` declare `caps: []`.
+Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `bloody.otel`, `bloody.search`, `bloody.mcp`, `bloody.a2a`, `bloody.channels`, `bloody.voice`, `bloody.browser`, `bloody.computer`, `bloody.acp`, `bloody.identity`, and `bloody.studio` declare `caps: []`.
 
 ```text
    native Blood program              edge hosts (Workers / Vercel / Netlify / Deno)
@@ -58,6 +58,11 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 | `bloody.mcp` | `packages/mcp` | Plain-value MCP JSON-RPC 2.0 server (`handle_rpc`, `handle_http`) and client (`McpTransport`, `McpClient`) | None (`caps: []`) |
 | `bloody.a2a` | `packages/a2a` | Plain-value Agent-to-Agent discovery (`AgentCard`, `AgentSkill`), JSON-RPC 2.0 handler (`handle_a2a`), and client (`A2aTransport`, `A2aClient`) | None (`caps: []`) |
 | `bloody.channels` | `packages/channels` | Plain-value Slack, Discord, and Telegram webhook parsers and reply handlers (`parse_*`, `handle_*`) | None (`caps: []`) |
+| `bloody.voice` | `packages/voice` | `Voice` speech-to-text and text-to-speech service (`Voice.Fake`, `listen_step`, `speak_step`) | None (`caps: []`) |
+| `bloody.browser` | `packages/browser` | `Browser` web automation service (`Browser.Memory`, SSRF/allowlist `Browser.Restrict`, `step`) | None (`caps: []`) |
+| `bloody.computer` | `packages/computer` | GUI `Computer` service (`Computer.Memory`, `Computer.Bounded`, `step`, `approved_step`) | None (`caps: []`) |
+| `bloody.acp` | `packages/acp` | Plain-value ACP JSON-RPC 2.0 server (`handle_acp`), durable sessions, and `AcpClient` | None (`caps: []`) |
+| `bloody.identity` | `packages/identity` | `SignedClaim`, SHA-256 / HMAC-SHA256, `HmacIdentity`, and `SignedAgentAuth` | None (`caps: []`) |
 | `bloody.studio` | `packages/studio` | Local Run Inspector HTML UI and JSON API (`handle_studio`) | None (`caps: []`) |
 | `bloody.workers` | `packages/workers` | JSPI edge host bridge, `RunDurableObject`, `d1.mjs`, and `deployers/{vercel,netlify,deno}.mjs` | None in Blood (JS host) |
 | `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) | Host JSPI bridge |
@@ -79,6 +84,7 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 - [Tools and Approvals](agents/tools-and-approvals.md) — `@derive(std.Json, ai.Toolset)` enums, exhaustive `match`, and human sign-off via `wait_for`
 - [Guardrails and Layers](agents/guardrails-and-layers.md) — `Redact`, `Budget`, `Cached`, `Observe`, `Fallback`, and `Guard` (`Injection`, `Private`, `Moderate`)
 - [Skills and Goals](agents/skills-and-goals.md) — `Skill` (`Skill.select`, `Agent.with_skills`) and `Goal` (`Agent.pursue`)
+- [Voice, Browser, and Computer Use](agents/voice-browser-computer.md) — `bloody.voice`, `bloody.browser` (`Browser.Restrict`), and `bloody.computer` (`Computer.Bounded`, `approved_step`)
 
 ### Workflows
 - [Workflows Overview](workflows/overview.md) — Plain Blood control flow, `step`, `retry`, `step_with`, `child`, `spawn_id`, `each`, `all`, and `fork`
@@ -100,6 +106,7 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 - [HTTP and SSE](serving-and-deployment/http-and-sse.md) — `bloody.serve.dispatch`, `dispatch_stream`, `GET /runs/:id/watch`, `SseEvent`, `Auth`, `dispatch_authed`, and `Policy` / `dispatch_policy`
 - [MCP](serving-and-deployment/mcp.md) — `bloody.mcp` JSON-RPC 2.0 server (`handle_rpc`, `handle_http`) and client (`McpTransport`, `McpClient`)
 - [A2A](serving-and-deployment/a2a.md) — `bloody.a2a` Agent-to-Agent discovery (`AgentCard`), task server (`handle_a2a`), and client (`A2aClient`)
+- [ACP and Agent Identity](serving-and-deployment/acp-and-identity.md) — `bloody.acp` JSON-RPC 2.0 sessions (`handle_acp`, `AcpClient`) and `bloody.identity` (`SignedClaim`, `HmacIdentity`, `SignedAgentAuth`)
 - [Channels](serving-and-deployment/channels.md) — `bloody.channels` Slack, Discord, and Telegram webhook parsers and handlers
 - [Cloudflare and Edge](serving-and-deployment/cloudflare-and-edge.md) — `bloody.workers`, JSPI Wasm builds, `runtime.mjs`, `RunDurableObject` alarms & Cron triggers, `d1.mjs`, and Vercel/Netlify/Deno deployers
 - [TypeScript Client](serving-and-deployment/typescript-client.md) — `@bloody-agents/client` for Node.js 18+ and browsers
@@ -110,7 +117,7 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 - [Studio](quality-and-observability/studio.md) — `bloody.studio` (`handle_studio`) local run inspector UI and JSON API
 
 ### Feature Comparison & Roadmap
-- [Feature Matrix](features.md) — Side-by-side comparison with Mastra and version status (`0.1` / `0.2` / `0.3` / `Later`)
+- [Feature Matrix](features.md) — Side-by-side comparison with Mastra and version status (`0.1` / `0.2` / `0.3`)
 
 ## Security note
 

@@ -52,6 +52,11 @@ Look up current syntax and standard-library signatures with `blood guide <topic>
 | `packages/mcp` | `bloody.mcp` | Plain-value MCP JSON-RPC 2.0 server and client; `caps: []` |
 | `packages/a2a` | `bloody.a2a` | Plain-value A2A discovery, JSON-RPC 2.0 server and client; `caps: []` |
 | `packages/channels` | `bloody.channels` | Plain-value Slack, Discord, and Telegram webhook parsers and handlers; `caps: []` |
+| `packages/voice` | `bloody.voice` | `Voice` speech-to-text / text-to-speech service, `Voice.Fake`, and durable steps; `caps: []` |
+| `packages/browser` | `bloody.browser` | `Browser` service, `Browser.Memory`, SSRF/allowlist `Browser.Restrict`, and durable `step`; `caps: []` |
+| `packages/computer` | `bloody.computer` | GUI `Computer` service, `Computer.Memory`, `Computer.Bounded`, `step`, and `approved_step`; `caps: []` |
+| `packages/acp` | `bloody.acp` | Plain-value ACP JSON-RPC 2.0 server, durable sessions, and `AcpClient`; `caps: []` |
+| `packages/identity` | `bloody.identity` | `SignedClaim`, SHA-256 / HMAC-SHA256, `HmacIdentity`, and `SignedAgentAuth`; `caps: []` |
 | `packages/studio` | `bloody.studio` | Local Run Inspector HTML UI and JSON API; `caps: []` |
 | `packages/workers` | `bloody.workers` | Edge host bridge, `worker.mjs`, `runtime.mjs`, `RunDurableObject`, `d1.mjs`, and `deployers/` |
 | `packages/workers/wasm` | `bloody.workers.wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) |

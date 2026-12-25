@@ -54,6 +54,11 @@ To run the full workspace check (including `blood lint`, all offline examples, J
 | `bloody.mcp` | `packages/mcp` | Plain-value Model Context Protocol JSON-RPC 2.0 server (`handle_rpc`, `handle_http`) and client (`McpTransport`, `McpClient`) | None (`caps: []`) |
 | `bloody.a2a` | `packages/a2a` | Plain-value Agent-to-Agent discovery (`AgentCard`, `AgentSkill`), JSON-RPC 2.0 handler (`handle_a2a`), and client (`A2aTransport`, `A2aClient`) | None (`caps: []`) |
 | `bloody.channels` | `packages/channels` | Plain-value Slack, Discord, and Telegram webhook parsers and reply handlers (`parse_*`, `handle_*`) | None (`caps: []`) |
+| `bloody.voice` | `packages/voice` | Speech-to-text and text-to-speech `Voice` service (`Voice.Fake`, `listen_step`, `speak_step`) | None (`caps: []`) |
+| `bloody.browser` | `packages/browser` | Web automation `Browser` service (`Browser.Memory`, SSRF/allowlist `Browser.Restrict`, `step`) | None (`caps: []`) |
+| `bloody.computer` | `packages/computer` | GUI `Computer` service (`Computer.Memory`, `Computer.Bounded`, `step`, `approved_step`) | None (`caps: []`) |
+| `bloody.acp` | `packages/acp` | Plain-value Agent Client Protocol (ACP) JSON-RPC 2.0 server (`handle_acp`), durable sessions, and `AcpClient` | None (`caps: []`) |
+| `bloody.identity` | `packages/identity` | Agent identity claims (`SignedClaim`), pure-Blood SHA-256 / HMAC-SHA256, `HmacIdentity`, and `SignedAgentAuth` | None (`caps: []`) |
 | `bloody.studio` | `packages/studio` | Self-contained local HTTP Run Inspector HTML UI and JSON API (`handle_studio`) | None (`caps: []`) |
 | `bloody.workers` | `packages/workers` | Cloudflare Workers host bridge (`Bridge`, `WorkerStorage`, `WorkerModels`), `worker.mjs`, `runtime.mjs`, `RunDurableObject` (with alarm/Cron hooks), `d1.mjs`, and `deployers/{vercel,netlify,deno}.mjs` ([README](packages/workers/README.md)) | None in Blood (JS host) |
 | `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) exporting `bloody_probe` and `bloody_dispatch` | Host JSPI bridge |

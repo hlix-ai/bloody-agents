@@ -68,6 +68,11 @@ The first call fails with `bloody.Error.Waiting { name, ask }`, which callers ha
 | `bloody.mcp` | `packages/mcp` | `handle_rpc`, `handle_http`, `McpTransport`, `McpClient` | None (`caps: []`) |
 | `bloody.a2a` | `packages/a2a` | `AgentSkill`, `AgentCard`, `TaskState`, `A2aTask`, `handle_a2a`, `A2aTransport`, `A2aClient` | None (`caps: []`) |
 | `bloody.channels` | `packages/channels` | `ChannelKind`, `IncomingMessage`, `OutgoingReply`, `SlackEvent`, `DiscordEvent`, `parse_slack`, `parse_discord`, `parse_telegram`, `handle_slack`, `handle_discord`, `handle_telegram` | None (`caps: []`) |
+| `bloody.voice` | `packages/voice` | `AudioFormat`, `AudioClip`, `Transcript`, `SpeechOptions`, `VoiceError`, `Voice`, `Voice.Stats`, `Voice.Fake`, `listen_step`, `speak_step` | None (`caps: []`) |
+| `bloody.browser` | `packages/browser` | `BrowserAction`, `PageState`, `ActionResult`, `BrowserError`, `Browser`, `Browser.Stats`, `Browser.Memory`, `Browser.Restrict`, `step` | None (`caps: []`) |
+| `bloody.computer` | `packages/computer` | `MouseButton`, `DisplaySize`, `GuiAction`, `GuiResult`, `ComputerError`, `Computer`, `Computer.Log`, `Computer.Memory`, `Computer.Bounded`, `step`, `approved_step` | None (`caps: []`) |
+| `bloody.acp` | `packages/acp` | `PROTOCOL_VERSION`, `AgentMeta`, `StopReason`, `Session`, `PromptReply`, `AcpTransport`, `AcpClient`, `handle_acp` | None (`caps: []`) |
+| `bloody.identity` | `packages/identity` | `AgentIdentity`, `SignedClaim`, `IdentityError`, `Signer`, `Verifier`, `HmacIdentity`, `issue_claim`, `verify_claim`, `SignedAgentAuth`, `constant_time_eq`, `sha256_hex`, `hmac_sha256_hex` | None (`caps: []`) |
 | `bloody.studio` | `packages/studio` | `handle_studio` local Run Inspector HTML UI and JSON API | None (`caps: []`) |
 | `bloody.workers` | `packages/workers` | `Bridge`, `WorkerStorage`, `WorkerModels`, `worker.mjs`, `runtime.mjs`, `RunDurableObject`, `d1.mjs`, `deployers/{vercel,netlify,deno}.mjs`, `wrangler.jsonc`, `config.capnp` ([README](packages/workers/README.md)) | None in Blood (JS host) |
 | `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` binding `Bridge` to `JsBridge` imports and exporting `bloody_probe`, `bloody_dispatch` | Host JSPI bridge |
@@ -264,7 +269,7 @@ See [packages/workers/README.md](packages/workers/README.md) for deployment conf
 | The log is the source of truth | Run tests replay with `bloody.testkit.DieAfter` after each save |
 | Requests start, work, and finish | No timers or background tasks in `packages/core` |
 | Single writer per run | Every storage plug-in passes `bloody.testkit.storage()` |
-| No powers in core, serve, sql, otel, search, mcp, a2a, channels, or studio | `caps: []` in each package's `package.blood` |
+| No powers in core, serve, sql, otel, search, mcp, a2a, channels, voice, browser, computer, acp, identity, or studio | `caps: []` in each package's `package.blood` |
 | Backwards-compatible logs | Entries carry version `v`; `packages/core/old_runs/v1_refund.jsonl` is decoded in tests |
 | Untrusted run IDs | Encoded in file paths (`bloody.file`) and parameterized in SQL (`bloody.sql`, `d1.mjs`) |
 | Tests stay out of production builds | All tests live under `<package>/tests/*_tests.blood` |
@@ -275,7 +280,7 @@ See [packages/workers/README.md](packages/workers/README.md) for deployment conf
 | --- | --- | --- |
 | **0.1** | Implemented | `bloody`, `bloody.agents`, `bloody.serve`, `bloody.file`, `bloody.verified`, `bloody.workers`, `bloody.testkit`, and four offline examples |
 | **0.2** | Implemented | `sleep_until`, `sleep_until_at`, `Schedule`, `spawn_id`, `watch`, `GET /runs/:id/watch`, `Sleeping` → `202`, `Auth`/`dispatch_authed`, `Guard`, `Fallback`, `Skill`, `Goal`, `Thread.shorten`/`user_from`, `Cases`/`compare`, `bloody.otel`, and `@bloody-agents/client` |
-| **0.3** | Implemented | `bloody.sql` (Postgres/D1), `bloody.sandbox`, `bloody.search` (RAG/`Recall`/`KnowledgeBase`), `bloody.mcp`, `bloody.a2a`, `bloody.channels`, `bloody.studio`, `WorkflowSpec`, `Policy`/`dispatch_policy`, `Feedback`, `Program`, `d1.mjs`, Durable Object alarms & Cron triggers, Vercel/Netlify/Deno deployers, and `examples/research-assistant` |
+| **0.3** | Implemented | `bloody.sql` (Postgres/D1), `bloody.sandbox`, `bloody.search` (RAG/`Recall`/`KnowledgeBase`), `bloody.mcp`, `bloody.a2a`, `bloody.channels`, `bloody.voice`, `bloody.browser`, `bloody.computer`, `bloody.acp`, `bloody.identity`, `bloody.studio`, `WorkflowSpec`, `Policy`/`dispatch_policy`, `Feedback`, `Program`, `d1.mjs`, Durable Object alarms & Cron triggers, Vercel/Netlify/Deno deployers, and `examples/research-assistant` |
 
 See [docs/features.md](docs/features.md) for the full feature matrix and status.
 
