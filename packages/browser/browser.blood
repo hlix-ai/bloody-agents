@@ -1,0 +1,316 @@
+/// Browser automation service, SSRF/host allowlist guard and durable action steps.
+namespace bloody.browser
+
+/// Action executed by a `Browser` implementation.
+@derive(Eq, Show, std.Json)
+pub enum BrowserAction {
+    Navigate { url: str },
+    Click { selector: str },
+    Fill { selector: str, value: str },
+    ExtractText { selector: str = "body" },
+    Snapshot,
+    Screenshot,
+}
+
+/// Fixture or captured representation of a loaded web page.
+@derive(Eq, Show, std.Json)
+pub struct PageState {
+    pub url: str
+    pub title: str
+    pub text: str
+    pub html: str = ""
+}
+
+/// Output returned after running a `BrowserAction`.
+@derive(Eq, Show, std.Json)
+pub struct ActionResult {
+    pub url: str
+    pub output: str
+}
+
+/// Errors produced by browser policy checks and navigation or element actions.
+@derive(Eq, Show)
+pub enum BrowserError {
+    BlockedUrl { url: str, why: str },
+    NotFound { selector: str },
+    NavigationFailed { url: str, why: str },
+}
+
+/// Capability interface for executing browser actions.
+pub shareable service Browser {
+    /// Executes `action` and returns the resulting page URL and output.
+    fn run(action: BrowserAction) -> ActionResult fails { BrowserError }
+}
+
+/// Exposes action execution metrics for testing and replay verification.
+pub shareable service Browser.Stats {
+    /// Returns the number of actions dispatched to the underlying browser implementation.
+    fn action_count() -> u64
+}
+
+priv struct BrowserState {
+    current_url: str
+    filled: Map<str, str>
+    actions: u64
+}
+
+/// In-memory `Browser` fixture backed by `pages`, tracking active URL, filled fields and action count.
+pub layer Browser.Memory(pages: Map<str, PageState>): Browser, Browser.Stats {
+    let state: std.sync.Mutex<BrowserState> = std.sync.Mutex.new(BrowserState {
+        current_url: "",
+        filled: Map.new(),
+        actions: 0u64,
+    })
+    fn action_count() -> u64 {
+        state.with { s => s.actions }
+    }
+    fn run(action: BrowserAction) -> ActionResult fails { BrowserError } {
+        let outcome: Result<ActionResult, BrowserError> = state.with { mut s =>
+            s.actions += 1
+            match action {
+                .Navigate { url } => {
+                    match pages.get_view_str(url) {
+                        .Some(page) => {
+                            s.current_url = url.clone()
+                            s.filled = Map.new()
+                            Result.Ok(ActionResult { url: url.clone(), output: page.title.clone() })
+                        },
+                        .None => Result.Err(BrowserError.NavigationFailed {
+                            url: url.clone(),
+                            why: "page not found in memory fixture",
+                        }),
+                    }
+                },
+                .Click { selector } => {
+                    if selector.is_empty() || s.current_url.is_empty() {
+                        Result.Err(BrowserError.NotFound { selector: selector.clone() })
+                    } else {
+                        match pages.get_view_str(s.current_url) {
+                            .Some(_) => Result.Ok(ActionResult {
+                                url: s.current_url.clone(),
+                                output: "clicked $selector",
+                            }),
+                            .None => Result.Err(BrowserError.NotFound { selector: selector.clone() }),
+                        }
+                    }
+                },
+                .Fill { selector, value } => {
+                    if selector.is_empty() || s.current_url.is_empty() {
+                        Result.Err(BrowserError.NotFound { selector: selector.clone() })
+                    } else {
+                        match pages.get_view_str(s.current_url) {
+                            .Some(_) => {
+                                s.filled.insert(selector.clone(), value.clone())
+                                Result.Ok(ActionResult {
+                                    url: s.current_url.clone(),
+                                    output: "filled $selector",
+                                })
+                            },
+                            .None => Result.Err(BrowserError.NotFound { selector: selector.clone() }),
+                        }
+                    }
+                },
+                .ExtractText { selector } => {
+                    if s.current_url.is_empty() {
+                        Result.Err(BrowserError.NotFound { selector: selector.clone() })
+                    } else {
+                        match pages.get_view_str(s.current_url) {
+                            .Some(page) => {
+                                let output = if selector.is_empty() || selector == "body" {
+                                    page.text.clone()
+                                } else {
+                                    s.filled.get_cloned(selector) ?? page.text.clone()
+                                }
+                                Result.Ok(ActionResult { url: s.current_url.clone(), output })
+                            },
+                            .None => Result.Err(BrowserError.NotFound { selector: selector.clone() }),
+                        }
+                    }
+                },
+                .Snapshot => {
+                    if s.current_url.is_empty() {
+                        Result.Err(BrowserError.NotFound { selector: "" })
+                    } else {
+                        match pages.get_view_str(s.current_url) {
+                            .Some(page) => {
+                                let output = if page.title.is_empty() {
+                                    page.text.clone()
+                                } else {
+                                    "${page.title}\n${page.text}"
+                                }
+                                Result.Ok(ActionResult { url: s.current_url.clone(), output })
+                            },
+                            .None => Result.Err(BrowserError.NotFound { selector: "" }),
+                        }
+                    }
+                },
+                .Screenshot => {
+                    if s.current_url.is_empty() {
+                        Result.Err(BrowserError.NotFound { selector: "" })
+                    } else {
+                        match pages.get_view_str(s.current_url) {
+                            .Some(_) => Result.Ok(ActionResult {
+                                url: s.current_url.clone(),
+                                output: "screenshot:${s.current_url}",
+                            }),
+                            .None => Result.Err(BrowserError.NotFound { selector: "" }),
+                        }
+                    }
+                },
+            }
+        }
+        match move outcome {
+            .Ok(res) => res,
+            .Err(err) => fail err,
+        }
+    }
+}
+
+/// Guards navigation against non-HTTPS schemes, userinfo, loopback/private hosts and unlisted domains.
+pub layer Browser.Restrict(allowed_hosts: Vec<str>): Browser needs { Browser } {
+    fn run(action: BrowserAction) -> ActionResult fails { BrowserError } {
+        if action is .Navigate { url } {
+            check_allowed_url(url, allowed_hosts)?
+        }
+        Browser.run(action)?
+    }
+}
+
+/// Executes `action` once per run step `name`, returning the saved result on replay without re-running `Browser`.
+pub fn step(r: bloody.Run, name: str, action: BrowserAction) -> ActionResult needs { bloody.Storage, Browser } fails { bloody.Error, BrowserError } {
+    if r.saved<ActionResult>(name)? is .Some(saved) { return saved }
+    let result = Browser.run(action)?
+    r.save(name, result)?
+    result
+}
+
+priv fn check_allowed_url(url: str, allowed_hosts: [str]) fails { BrowserError } {
+    if !url.starts_with("https://") {
+        fail BrowserError.BlockedUrl { url: url.clone(), why: "only https:// URLs are allowed" }
+    }
+    let auth_end = url.len()
+    for i in 8..url.len() {
+        let b = url.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            auth_end = i
+            break
+        }
+        if b == 92u8 {
+            fail BrowserError.BlockedUrl { url: url.clone(), why: "backslash is not allowed in URL authority" }
+        }
+        if b <= 32u8 || b == 127u8 {
+            fail BrowserError.BlockedUrl { url: url.clone(), why: "invalid control or whitespace character in URL authority" }
+        }
+        if b == 64u8 {
+            fail BrowserError.BlockedUrl { url: url.clone(), why: "userinfo is not allowed in URL" }
+        }
+    }
+    let authority = slice_bytes(url, 8, auth_end)
+    if authority.is_empty() {
+        fail BrowserError.BlockedUrl { url: url.clone(), why: "empty host is not allowed" }
+    }
+    let host = match extract_host(authority) {
+        .Ok(parsed) => parsed,
+        .Err(why) => fail BrowserError.BlockedUrl { url: url.clone(), why },
+    }
+    let host_lower = ascii_lower(host)
+    if host_lower.is_empty() {
+        fail BrowserError.BlockedUrl { url: url.clone(), why: "empty host is not allowed" }
+    }
+    if is_blocked_host(host_lower) {
+        fail BrowserError.BlockedUrl {
+            url: url.clone(),
+            why: "loopback or private host is blocked: $host_lower",
+        }
+    }
+    for allowed in allowed_hosts {
+        if ascii_lower(allowed) == host_lower {
+            return
+        }
+    }
+    fail BrowserError.BlockedUrl {
+        url: url.clone(),
+        why: "host is not in allowlist: $host_lower",
+    }
+}
+
+priv fn extract_host(authority: str) -> Result<str, str> {
+    if authority.byte(0) == 91u8 {
+        let close_idx: u64 = 0
+        for i in 1..authority.len() {
+            if authority.byte(i) == 93u8 {
+                close_idx = i
+                break
+            }
+        }
+        if close_idx == 0 {
+            return Result.Err("unclosed IPv6 literal in URL host")
+        }
+        if close_idx + 1 < authority.len() {
+            if authority.byte(close_idx + 1) != 58u8 {
+                return Result.Err("invalid characters after IPv6 literal")
+            }
+            if !is_valid_port(authority, close_idx + 2) {
+                return Result.Err("invalid port in URL")
+            }
+        }
+        return Result.Ok(slice_bytes(authority, 0, close_idx + 1))
+    }
+    if authority == "::1" || authority.starts_with("::1:") {
+        return Result.Ok("::1")
+    }
+    let colon_idx = authority.len()
+    for i in 0..authority.len() {
+        if authority.byte(i) == 58u8 {
+            colon_idx = i
+            break
+        }
+    }
+    if colon_idx < authority.len() && !is_valid_port(authority, colon_idx + 1) {
+        return Result.Err("invalid port in URL")
+    }
+    Result.Ok(slice_bytes(authority, 0, colon_idx))
+}
+
+priv fn is_valid_port(authority: str, start: u64) -> bool {
+    if start >= authority.len() { return false }
+    for i in start..authority.len() {
+        let b = authority.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+priv fn is_blocked_host(host_lower: str) -> bool {
+    host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.starts_with("127.")
+        || host_lower.starts_with("169.254.")
+        || host_lower.starts_with("10.")
+        || host_lower.starts_with("192.168.")
+        || host_lower == "::1"
+        || host_lower == "[::1]"
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn slice_bytes(s: str, start: u64, end: u64) -> str {
+    if end <= start || start >= s.len() { return "" }
+    let stop = if end > s.len() { s.len() } else { end }
+    let out = std.bytes.Bytes.with_capacity(stop - start)
+    for i in start..stop {
+        out.push_byte(s.byte(i))
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
