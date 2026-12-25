@@ -1,0 +1,432 @@
+/// Plain-value Slack, Discord and Telegram webhook parsers and reply handlers.
+namespace bloody.channels
+
+/// Messaging platform that delivered an incoming webhook event.
+@derive(Copy, Eq, Show, std.Json)
+pub enum ChannelKind { Slack, Discord, Telegram }
+
+/// Normalized message extracted from a platform webhook payload.
+@derive(Eq, Show, std.Json)
+pub struct IncomingMessage {
+    pub kind: ChannelKind,
+    pub channel_id: str,
+    pub user_id: str,
+    pub thread_id: str,
+    pub text: str,
+}
+
+/// Outgoing reply payload for Slack webhook responses.
+@derive(Eq, Show, std.Json)
+pub struct OutgoingReply {
+    pub text: str,
+    pub thread_id: str = "",
+}
+
+/// Parsed Slack Events API webhook payload.
+@derive(Eq, Show)
+pub enum SlackEvent {
+    UrlVerification { challenge: str },
+    Message { message: IncomingMessage },
+}
+
+/// Parsed Discord interaction webhook payload.
+@derive(Eq, Show)
+pub enum DiscordEvent {
+    Ping,
+    Message { message: IncomingMessage },
+}
+
+@derive(std.Json)
+priv struct SlackChallengeReply { challenge: str }
+
+@derive(std.Json)
+priv struct TelegramSendMessage {
+    method: str,
+    chat_id: str,
+    text: str,
+}
+
+/// Returns a durable run ID scoped to the platform, channel and thread.
+pub fn IncomingMessage.run_id(msg: IncomingMessage) -> str {
+    let platform = match msg.kind {
+        .Slack => "slack",
+        .Discord => "discord",
+        .Telegram => "telegram",
+    }
+    "channel/$platform/${msg.channel_id}/${msg.thread_id}"
+}
+
+/// Parses a Slack `url_verification` or `event_callback` message payload.
+/// Uses `event.thread_ts` as `thread_id`, falling back to `event.ts` when absent.
+pub fn parse_slack(body: str) -> Result<SlackEvent, str> {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(body)
+    let root = match parsed {
+        .Ok(v) => v,
+        .Err(bad) => return .Err("invalid Slack JSON: $bad"),
+    }
+    if !root.is_object() {
+        return .Err("Slack payload must be a JSON object")
+    }
+    let .Some(type_view) = root.get_view("type") else {
+        return .Err("Slack payload missing type field")
+    }
+    let .Some(event_type) = type_view.as_str() else {
+        return .Err("Slack payload type must be a string")
+    }
+    if event_type == "url_verification" {
+        let .Some(challenge_view) = root.get_view("challenge") else {
+            return .Err("Slack url_verification missing challenge field")
+        }
+        let .Some(challenge) = challenge_view.as_str() else {
+            return .Err("Slack url_verification challenge must be a string")
+        }
+        return .Ok(.UrlVerification { challenge })
+    }
+    if event_type == "event_callback" {
+        let .Some(ev) = root.get_view("event") else {
+            return .Err("Slack event_callback missing event field")
+        }
+        if !ev.is_object() {
+            return .Err("Slack event must be a JSON object")
+        }
+        let .Some(ev_type_view) = ev.get_view("type") else {
+            return .Err("Slack event missing type field")
+        }
+        let .Some(ev_type) = ev_type_view.as_str() else {
+            return .Err("Slack event type must be a string")
+        }
+        if ev_type != "message" {
+            return .Err("unsupported Slack event type: $ev_type")
+        }
+        let .Some(channel_view) = ev.get_view("channel") else {
+            return .Err("Slack message missing channel field")
+        }
+        let .Some(channel_id) = channel_view.as_str() else {
+            return .Err("Slack message channel must be a string")
+        }
+        let .Some(user_view) = ev.get_view("user") else {
+            return .Err("Slack message missing user field")
+        }
+        let .Some(user_id) = user_view.as_str() else {
+            return .Err("Slack message user must be a string")
+        }
+        let .Some(text_view) = ev.get_view("text") else {
+            return .Err("Slack message missing text field")
+        }
+        let .Some(text) = text_view.as_str() else {
+            return .Err("Slack message text must be a string")
+        }
+        let thread_id = match ev.get_view("thread_ts") {
+            .Some(ts_view) => match ts_view.as_str() {
+                .Some(ts) => {
+                    if !ts.is_empty() {
+                        ts
+                    } else {
+                        match ev.get_view("ts") {
+                            .Some(fallback_view) => fallback_view.as_str() ?? "",
+                            .None => "",
+                        }
+                    }
+                },
+                .None => match ev.get_view("ts") {
+                    .Some(fallback_view) => fallback_view.as_str() ?? "",
+                    .None => "",
+                },
+            },
+            .None => match ev.get_view("ts") {
+                .Some(fallback_view) => fallback_view.as_str() ?? "",
+                .None => "",
+            },
+        }
+        return .Ok(.Message {
+            message: IncomingMessage {
+                kind: .Slack,
+                channel_id,
+                user_id,
+                thread_id,
+                text,
+            },
+        })
+    }
+    .Err("unsupported Slack payload type: $event_type")
+}
+
+/// Parses a Discord ping (`type: 1`) or application command interaction (`type: 2`).
+/// Reads message text from `data.options[0].value`, falling back to top-level `content`.
+pub fn parse_discord(body: str) -> Result<DiscordEvent, str> {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(body)
+    let root = match parsed {
+        .Ok(v) => v,
+        .Err(bad) => return .Err("invalid Discord JSON: $bad"),
+    }
+    if !root.is_object() {
+        return .Err("Discord payload must be a JSON object")
+    }
+    let .Some(type_view) = root.get_view("type") else {
+        return .Err("Discord payload missing type field")
+    }
+    let .Some(kind_num) = type_view.as_i64() else {
+        return .Err("Discord payload type must be an integer")
+    }
+    if kind_num == 1 {
+        return .Ok(.Ping)
+    }
+    if kind_num == 2 {
+        let .Some(channel_view) = root.get_view("channel_id") else {
+            return .Err("Discord interaction missing channel_id field")
+        }
+        let .Some(channel_id) = channel_view.as_str() else {
+            return .Err("Discord interaction channel_id must be a string")
+        }
+        let .Some(id_view) = root.get_view("id") else {
+            return .Err("Discord interaction missing id field")
+        }
+        let .Some(thread_id) = id_view.as_str() else {
+            return .Err("Discord interaction id must be a string")
+        }
+        let .Some(member_view) = root.get_view("member") else {
+            return .Err("Discord interaction missing member field")
+        }
+        let .Some(user_view) = member_view.get_view("user") else {
+            return .Err("Discord interaction missing member.user field")
+        }
+        let .Some(user_id_view) = user_view.get_view("id") else {
+            return .Err("Discord interaction missing member.user.id field")
+        }
+        let .Some(user_id) = user_id_view.as_str() else {
+            return .Err("Discord interaction member.user.id must be a string")
+        }
+        let option_text: Option<str> = match root.get_view("data") {
+            .Some(data_view) => match data_view.get_view("options") {
+                .Some(opts_view) => {
+                    if opts_view.is_array() && opts_view.len() > 0 {
+                        match opts_view.at_view(0) {
+                            .Some(first_view) => match first_view.get_view("value") {
+                                .Some(val_view) => {
+                                    if val_view.as_str() is .Some(s) {
+                                        .Some(s)
+                                    } else if val_view.as_i64() is .Some(n) {
+                                        .Some("$n")
+                                    } else if val_view.as_u64() is .Some(u) {
+                                        .Some("$u")
+                                    } else {
+                                        .None
+                                    }
+                                },
+                                .None => .None,
+                            },
+                            .None => .None,
+                        }
+                    } else {
+                        .None
+                    }
+                },
+                .None => .None,
+            },
+            .None => .None,
+        }
+        let text = match option_text {
+            .Some(val) => val,
+            .None => {
+                let .Some(content_view) = root.get_view("content") else {
+                    return .Err("Discord interaction missing data.options[0].value or content")
+                }
+                let .Some(content) = content_view.as_str() else {
+                    return .Err("Discord interaction content must be a string")
+                }
+                content
+            },
+        }
+        return .Ok(.Message {
+            message: IncomingMessage {
+                kind: .Discord,
+                channel_id,
+                user_id,
+                thread_id,
+                text,
+            },
+        })
+    }
+    .Err("unsupported Discord interaction type: $kind_num")
+}
+
+/// Parses a Telegram Bot API update payload into an `IncomingMessage`.
+/// Converts numeric `chat.id`, `from.id` and `message_id` values to strings.
+pub fn parse_telegram(body: str) -> Result<IncomingMessage, str> {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(body)
+    let root = match parsed {
+        .Ok(v) => v,
+        .Err(bad) => return .Err("invalid Telegram JSON: $bad"),
+    }
+    if !root.is_object() {
+        return .Err("Telegram update must be a JSON object")
+    }
+    let .Some(msg_view) = root.get_view("message") else {
+        return .Err("Telegram update missing message field")
+    }
+    if !msg_view.is_object() {
+        return .Err("Telegram message must be a JSON object")
+    }
+    let .Some(chat_view) = msg_view.get_view("chat") else {
+        return .Err("Telegram message missing chat field")
+    }
+    let .Some(chat_id_view) = chat_view.get_view("id") else {
+        return .Err("Telegram message missing chat.id field")
+    }
+    let channel_id = if chat_id_view.as_str() is .Some(s) {
+        s
+    } else if chat_id_view.as_i64() is .Some(n) {
+        "$n"
+    } else if chat_id_view.as_u64() is .Some(u) {
+        "$u"
+    } else {
+        return .Err("Telegram chat.id must be a string or integer")
+    }
+    let .Some(from_view) = msg_view.get_view("from") else {
+        return .Err("Telegram message missing from field")
+    }
+    let .Some(from_id_view) = from_view.get_view("id") else {
+        return .Err("Telegram message missing from.id field")
+    }
+    let user_id = if from_id_view.as_str() is .Some(s) {
+        s
+    } else if from_id_view.as_i64() is .Some(n) {
+        "$n"
+    } else if from_id_view.as_u64() is .Some(u) {
+        "$u"
+    } else {
+        return .Err("Telegram from.id must be a string or integer")
+    }
+    let .Some(msg_id_view) = msg_view.get_view("message_id") else {
+        return .Err("Telegram message missing message_id field")
+    }
+    let thread_id = if msg_id_view.as_str() is .Some(s) {
+        s
+    } else if msg_id_view.as_i64() is .Some(n) {
+        "$n"
+    } else if msg_id_view.as_u64() is .Some(u) {
+        "$u"
+    } else {
+        return .Err("Telegram message_id must be a string or integer")
+    }
+    let .Some(text_view) = msg_view.get_view("text") else {
+        return .Err("Telegram message missing text field")
+    }
+    let .Some(text) = text_view.as_str() else {
+        return .Err("Telegram message text must be a string")
+    }
+    .Ok(IncomingMessage {
+        kind: .Telegram,
+        channel_id,
+        user_id,
+        thread_id,
+        text,
+    })
+}
+
+/// Handles a Slack webhook HTTP `POST` request and formats the reply as `OutgoingReply`.
+pub fn handle_slack(
+    req: bloody.serve.Request,
+    on_msg: (IncomingMessage) -> Result<str, bloody.Error>,
+) -> bloody.serve.Response {
+    if req.method != .POST {
+        return bloody.serve.Response.error(405, "method not allowed")
+    }
+    let event = match parse_slack(req.body) {
+        .Ok(ev) => ev,
+        .Err(why) => return bloody.serve.Response.error(400, why),
+    }
+    match event {
+        .UrlVerification { challenge } => {
+            bloody.serve.Response.json(200, SlackChallengeReply { challenge })
+        },
+        .Message { message } => {
+            let thread_id = message.thread_id.clone()
+            match on_msg(message) {
+                .Ok(text) => bloody.serve.Response.json(200, OutgoingReply { text, thread_id }),
+                .Err(bloody.Error.Waiting { ask, .. }) => bloody.serve.Response.json(202, OutgoingReply { text: ask, thread_id }),
+                .Err(err) => bloody.serve.Response.error(500, "$err"),
+            }
+        },
+    }
+}
+
+/// Handles a Discord interaction HTTP `POST` request and formats the interaction reply.
+pub fn handle_discord(
+    req: bloody.serve.Request,
+    on_msg: (IncomingMessage) -> Result<str, bloody.Error>,
+) -> bloody.serve.Response {
+    if req.method != .POST {
+        return bloody.serve.Response.error(405, "method not allowed")
+    }
+    let event = match parse_discord(req.body) {
+        .Ok(ev) => ev,
+        .Err(why) => return bloody.serve.Response.error(400, why),
+    }
+    match event {
+        .Ping => json_response(200, discord_ping_body()),
+        .Message { message } => {
+            match on_msg(message) {
+                .Ok(text) => json_response(200, discord_message_body(text)),
+                .Err(bloody.Error.Waiting { ask, .. }) => json_response(202, discord_message_body(ask)),
+                .Err(err) => bloody.serve.Response.error(500, "$err"),
+            }
+        },
+    }
+}
+
+/// Handles a Telegram webhook HTTP `POST` request and formats a `sendMessage` payload.
+pub fn handle_telegram(
+    req: bloody.serve.Request,
+    on_msg: (IncomingMessage) -> Result<str, bloody.Error>,
+) -> bloody.serve.Response {
+    if req.method != .POST {
+        return bloody.serve.Response.error(405, "method not allowed")
+    }
+    let message = match parse_telegram(req.body) {
+        .Ok(msg) => msg,
+        .Err(why) => return bloody.serve.Response.error(400, why),
+    }
+    let chat_id = message.channel_id.clone()
+    match on_msg(message) {
+        .Ok(text) => bloody.serve.Response.json(200, TelegramSendMessage {
+            method: "sendMessage",
+            chat_id,
+            text,
+        }),
+        .Err(bloody.Error.Waiting { ask, .. }) => bloody.serve.Response.json(202, TelegramSendMessage {
+            method: "sendMessage",
+            chat_id,
+            text: ask,
+        }),
+        .Err(err) => bloody.serve.Response.error(500, "$err"),
+    }
+}
+
+priv fn json_response(status: u16, body: str) -> bloody.serve.Response {
+    bloody.serve.Response {
+        status,
+        headers: [bloody.serve.Header { name: "content-type", value: "application/json" }],
+        body: body.clone(),
+    }
+}
+
+priv fn discord_ping_body() -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_i64("type", 1)
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn discord_message_body(content: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_i64("type", 4)
+    w.key("data")
+    w.begin_object()
+    w.field_str("content", content)
+    w.end_object()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}

@@ -1,0 +1,183 @@
+namespace bloody.channels
+
+test "slack url_verification echoes challenge" {
+    let req = bloody.serve.Request {
+        method: .POST,
+        path: "/webhooks/slack",
+        body: r#"{"type":"url_verification","challenge":"abc-123"}"#,
+    }
+    let resp = handle_slack(req) { _msg => .Ok("unused") }
+    assert resp.status == 200
+    let doc = std.json.Value.parse(resp.body)?
+    if doc.get_view("challenge") is .Some(v) {
+        assert v.as_str() == .Some("abc-123")
+    } else {
+        assert false
+    }
+}
+
+test "slack message dispatches reply and builds run_id with thread fallback" {
+    let req = bloody.serve.Request {
+        method: .POST,
+        path: "/webhooks/slack",
+        body: r#"{"type":"event_callback","event":{"type":"message","channel":"C123","user":"U456","text":"hello","thread_ts":"1700.1","ts":"1700.0"}}"#,
+    }
+    let resp = handle_slack(req) { msg =>
+        .Ok("${msg.run_id()}|${msg.user_id}|${msg.text}")
+    }
+    assert resp.status == 200
+    let reply = std.json.decode<OutgoingReply>(resp.body)?
+    assert reply == OutgoingReply {
+        text: "channel/slack/C123/1700.1|U456|hello",
+        thread_id: "1700.1",
+    }
+
+    let fallback = parse_slack(r#"{"type":"event_callback","event":{"type":"message","channel":"C999","user":"U111","text":"ping","ts":"1800.5"}}"#)
+    assert fallback == .Ok(.Message {
+        message: IncomingMessage {
+            kind: .Slack,
+            channel_id: "C999",
+            user_id: "U111",
+            thread_id: "1800.5",
+            text: "ping",
+        },
+    })
+}
+
+test "slack waiting error returns 202 with ask" {
+    let req = bloody.serve.Request {
+        method: .POST,
+        path: "/webhooks/slack",
+        body: r#"{"type":"event_callback","event":{"type":"message","channel":"C1","user":"U1","text":"deploy","thread_ts":"t1"}}"#,
+    }
+    let resp = handle_slack(req) { _msg =>
+        .Err(bloody.Error.Waiting { name: "approve", ask: "Approve deploy?" })
+    }
+    assert resp.status == 202
+    let reply = std.json.decode<OutgoingReply>(resp.body)?
+    assert reply == OutgoingReply {
+        text: "Approve deploy?",
+        thread_id: "t1",
+    }
+}
+
+test "discord ping returns type 1 and message interaction dispatches reply" {
+    let ping_req = bloody.serve.Request {
+        method: .POST,
+        path: "/webhooks/discord",
+        body: r#"{"type":1}"#,
+    }
+    let ping_resp = handle_discord(ping_req) { _msg => .Ok("unused") }
+    assert ping_resp.status == 200
+    assert ping_resp.body == r#"{"type":1}"#
+
+    let msg_req = bloody.serve.Request {
+        method: .POST,
+        path: "/webhooks/discord",
+        body: r#"{"type":2,"channel_id":"chan-9","member":{"user":{"id":"usr-7"}},"id":"int-42","data":{"options":[{"value":"summarize"}]}}"#,
+    }
+    let msg_resp = handle_discord(msg_req) { msg =>
+        .Ok("${msg.run_id()}|${msg.user_id}|${msg.text}")
+    }
+    assert msg_resp.status == 200
+    let doc = std.json.Value.parse(msg_resp.body)?
+    if doc.get_view("type") is .Some(v) {
+        assert v.as_i64() == .Some(4)
+    } else {
+        assert false
+    }
+    let .Some(data) = doc.get_view("data") else {
+        assert false
+        return
+    }
+    if data.get_view("content") is .Some(v) {
+        assert v.as_str() == .Some("channel/discord/chan-9/int-42|usr-7|summarize")
+    } else {
+        assert false
+    }
+
+    let fallback = parse_discord(r#"{"type":2,"channel_id":"chan-1","member":{"user":{"id":"usr-2"}},"id":"int-3","content":"fallback text"}"#)
+    assert fallback == .Ok(.Message {
+        message: IncomingMessage {
+            kind: .Discord,
+            channel_id: "chan-1",
+            user_id: "usr-2",
+            thread_id: "int-3",
+            text: "fallback text",
+        },
+    })
+
+    let wait_resp = handle_discord(msg_req) { _msg =>
+        .Err(bloody.Error.Waiting { name: "confirm", ask: "Proceed?" })
+    }
+    assert wait_resp.status == 202
+    assert wait_resp.body == r#"{"type":4,"data":{"content":"Proceed?"}}"#
+}
+
+test "telegram message dispatches reply and waiting error formats 202" {
+    let req = bloody.serve.Request {
+        method: .POST,
+        path: "/webhooks/telegram",
+        body: r#"{"update_id":10,"message":{"message_id":77,"chat":{"id":-100555},"from":{"id":999},"text":"status"}}"#,
+    }
+    let ok_resp = handle_telegram(req) { msg =>
+        .Ok("${msg.run_id()}|${msg.user_id}|${msg.text}")
+    }
+    assert ok_resp.status == 200
+    let ok_doc = std.json.Value.parse(ok_resp.body)?
+    if ok_doc.get_view("method") is .Some(v) {
+        assert v.as_str() == .Some("sendMessage")
+    } else {
+        assert false
+    }
+    if ok_doc.get_view("chat_id") is .Some(v) {
+        assert v.as_str() == .Some("-100555")
+    } else {
+        assert false
+    }
+    if ok_doc.get_view("text") is .Some(v) {
+        assert v.as_str() == .Some("channel/telegram/-100555/77|999|status")
+    } else {
+        assert false
+    }
+
+    let wait_resp = handle_telegram(req) { _msg =>
+        .Err(bloody.Error.Waiting { name: "confirm", ask: "Send alert?" })
+    }
+    assert wait_resp.status == 202
+    let wait_doc = std.json.Value.parse(wait_resp.body)?
+    if wait_doc.get_view("method") is .Some(v) {
+        assert v.as_str() == .Some("sendMessage")
+    } else {
+        assert false
+    }
+    if wait_doc.get_view("chat_id") is .Some(v) {
+        assert v.as_str() == .Some("-100555")
+    } else {
+        assert false
+    }
+    if wait_doc.get_view("text") is .Some(v) {
+        assert v.as_str() == .Some("Send alert?")
+    } else {
+        assert false
+    }
+
+    let err_resp = handle_telegram(req) { _msg =>
+        .Err(bloody.Error.TooManyMoves { graph: "g" })
+    }
+    assert err_resp.status == 500
+}
+
+test "non-POST requests return 405 across all handlers" {
+    let get_req = bloody.serve.Request { method: .GET, path: "/webhook" }
+    assert handle_slack(get_req) { _msg => .Ok("x") }.status == 405
+    assert handle_discord(get_req) { _msg => .Ok("x") }.status == 405
+    assert handle_telegram(get_req) { _msg => .Ok("x") }.status == 405
+}
+
+test "malformed JSON returns 400 across all handlers" {
+    let bad_req = bloody.serve.Request { method: .POST, path: "/webhook", body: "{not json" }
+    assert handle_slack(bad_req) { _msg => .Ok("x") }.status == 400
+    assert handle_discord(bad_req) { _msg => .Ok("x") }.status == 400
+    assert handle_telegram(bad_req) { _msg => .Ok("x") }.status == 400
+}
