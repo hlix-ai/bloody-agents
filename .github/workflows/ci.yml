@@ -43,7 +43,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang
 
+      - name: Install system tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm lld
+          echo "BLOOD_WASM_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          echo "BLOOD_WASM_LD=$(brew --prefix lld)/bin/wasm-ld" >> "$GITHUB_ENV"
+
       - name: Ensure Rust stable wasm-ld (LLD 23+)
+        if: runner.os == 'Linux'
         run: |
           rustup update stable --no-self-update
           for candidate in "$HOME"/.rustup/toolchains/stable-*/lib/rustlib/*/bin/gcc-ld/wasm-ld; do

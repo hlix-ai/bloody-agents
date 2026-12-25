@@ -105,6 +105,16 @@ export BLOOD_WASM_LD
 
 (
   cd packages/workers/wasm
+  if [[ -n "${BLOOD_WASM_CC:-}" ]]; then
+    export BLOOD_CC="$BLOOD_WASM_CC"
+  elif [[ -z "${BLOOD_CC:-}" ]]; then
+    for cc in /opt/homebrew/opt/llvm/bin/clang /usr/local/opt/llvm/bin/clang; do
+      if [[ -x "$cc" ]]; then
+        export BLOOD_CC="$cc"
+        break
+      fi
+    done
+  fi
   blood build --target wasm32-unknown-unknown --emit cdylib --opt z -o "$WASM_TMP"
 )
 
