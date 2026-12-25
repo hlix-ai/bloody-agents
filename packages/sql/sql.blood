@@ -34,29 +34,58 @@ priv const D1_INSERT_FIRST_ENTRY: str = "INSERT INTO bloody_entries (log_id, seq
 priv const D1_INSERT_NEXT_ENTRY: str = "INSERT INTO bloody_entries (log_id, seq, entry) SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM bloody_entries WHERE log_id = ?1) = ?2"
 priv const D1_DELETE_LOCK: str = "DELETE FROM bloody_locks WHERE log_id = ?1"
 
+@derive(Eq)
+priv struct SqlDialect {
+    insert_lock: str,
+    select_entries: str,
+    insert_first: str,
+    insert_next: str,
+    delete_lock: str,
+}
+
+priv fn pg_dialect() -> SqlDialect {
+    SqlDialect {
+        insert_lock: PG_INSERT_LOCK,
+        select_entries: PG_SELECT_ENTRIES,
+        insert_first: PG_INSERT_FIRST_ENTRY,
+        insert_next: PG_INSERT_NEXT_ENTRY,
+        delete_lock: PG_DELETE_LOCK,
+    }
+}
+
+priv fn d1_dialect() -> SqlDialect {
+    SqlDialect {
+        insert_lock: D1_INSERT_LOCK,
+        select_entries: D1_SELECT_ENTRIES,
+        insert_first: D1_INSERT_FIRST_ENTRY,
+        insert_next: D1_INSERT_NEXT_ENTRY,
+        delete_lock: D1_DELETE_LOCK,
+    }
+}
+
 /// PostgreSQL-backed `bloody.Storage` using `$1`/`$2`/`$3` parameterized statements.
 pub layer PostgresStorage: bloody.Storage needs { SqlDriver } {
     fn open(log: str) -> Vec<str> fails { bloody.Storage.Error } {
-        open_log(PG_INSERT_LOCK, PG_SELECT_ENTRIES, PG_DELETE_LOCK, log)?
+        open_log(pg_dialect(), log)?
     }
     fn append(log: str, at: u64, entry: str) fails { bloody.Storage.Error } {
-        append_entry(PG_INSERT_FIRST_ENTRY, PG_INSERT_NEXT_ENTRY, log, at, entry)?
+        append_entry(pg_dialect(), log, at, entry)?
     }
     fn close(log: str) {
-        release_lock(PG_DELETE_LOCK, log)
+        release_lock(pg_dialect(), log)
     }
 }
 
 /// Cloudflare D1 (SQLite)-backed `bloody.Storage` using `?1`/`?2`/`?3` parameterized statements.
 pub layer D1Storage: bloody.Storage needs { SqlDriver } {
     fn open(log: str) -> Vec<str> fails { bloody.Storage.Error } {
-        open_log(D1_INSERT_LOCK, D1_SELECT_ENTRIES, D1_DELETE_LOCK, log)?
+        open_log(d1_dialect(), log)?
     }
     fn append(log: str, at: u64, entry: str) fails { bloody.Storage.Error } {
-        append_entry(D1_INSERT_FIRST_ENTRY, D1_INSERT_NEXT_ENTRY, log, at, entry)?
+        append_entry(d1_dialect(), log, at, entry)?
     }
     fn close(log: str) {
-        release_lock(D1_DELETE_LOCK, log)
+        release_lock(d1_dialect(), log)
     }
 }
 
@@ -154,20 +183,20 @@ pub layer InMemorySqlDriver: SqlDriver {
     }
 }
 
-priv fn open_log(insert_lock: str, select_entries: str, delete_lock: str, log: str) -> Vec<str> needs { SqlDriver } fails { bloody.Storage.Error } {
-    let locked: Result<u64, SqlError> = try SqlDriver.exec(insert_lock, [log.clone()])
+priv fn open_log(dialect: SqlDialect, log: str) -> Vec<str> needs { SqlDriver } fails { bloody.Storage.Error } {
+    let locked: Result<u64, SqlError> = try SqlDriver.exec(dialect.insert_lock, [log.clone()])
     match locked {
         .Ok(_) => {},
         .Err(SqlError.UniqueViolation) => fail bloody.Storage.Error.Busy,
         .Err(SqlError.Failed { why }) => fail bloody.Storage.Error.Failed { why: why.clone() },
     }
-    let queried: Result<Vec<Vec<str>>, SqlError> = try SqlDriver.query(select_entries, [log.clone()])
+    let queried: Result<Vec<Vec<str>>, SqlError> = try SqlDriver.query(dialect.select_entries, [log.clone()])
     match queried {
         .Ok(rows) => {
             let entries: Vec<str> = []
             for row in rows {
                 if row.len() == 0 {
-                    release_lock(delete_lock, log)
+                    release_lock(dialect, log)
                     fail bloody.Storage.Error.Failed { why: "entry query returned a row with no columns" }
                 }
                 entries.push(row[0].clone())
@@ -175,18 +204,18 @@ priv fn open_log(insert_lock: str, select_entries: str, delete_lock: str, log: s
             entries
         },
         .Err(SqlError.UniqueViolation) => {
-            release_lock(delete_lock, log)
+            release_lock(dialect, log)
             fail bloody.Storage.Error.Busy
         },
         .Err(SqlError.Failed { why }) => {
-            release_lock(delete_lock, log)
+            release_lock(dialect, log)
             fail bloody.Storage.Error.Failed { why: why.clone() }
         },
     }
 }
 
-priv fn append_entry(insert_first: str, insert_next: str, log: str, at: u64, entry: str) needs { SqlDriver } fails { bloody.Storage.Error } {
-    let statement = if at == 0 { insert_first.clone() } else { insert_next.clone() }
+priv fn append_entry(dialect: SqlDialect, log: str, at: u64, entry: str) needs { SqlDriver } fails { bloody.Storage.Error } {
+    let statement = if at == 0 { dialect.insert_first.clone() } else { dialect.insert_next.clone() }
     let seq = if at == 0 { "0" } else { "$at" }
     let outcome: Result<u64, SqlError> = try SqlDriver.exec(statement, [log.clone(), seq, entry.clone()])
     match outcome {
@@ -199,8 +228,8 @@ priv fn append_entry(insert_first: str, insert_next: str, log: str, at: u64, ent
 }
 
 /// Best-effort lock release; `Storage.close` cannot propagate errors, so a failed delete leaves the lock `Busy`.
-priv fn release_lock(delete_lock: str, log: str) needs { SqlDriver } {
-    let outcome: Result<u64, SqlError> = try SqlDriver.exec(delete_lock, [log.clone()])
+priv fn release_lock(dialect: SqlDialect, log: str) needs { SqlDriver } {
+    let outcome: Result<u64, SqlError> = try SqlDriver.exec(dialect.delete_lock, [log.clone()])
     match outcome {
         .Ok(_) => {},
         .Err(SqlError.UniqueViolation) => {},

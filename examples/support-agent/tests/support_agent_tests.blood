@@ -18,8 +18,14 @@ test "support agent waits for approval, persists thread and notes, and replays w
         assert bloody.agents.Notes.load<CustomerNote>("cust-mem")? == .Some(saved_note)
 
         let model = ai.anthropic("demo-model", "offline-key")
+        let ticket = Ticket {
+            run_id: "run-mem",
+            thread_id: "thread-mem",
+            customer_id: "cust-mem",
+            message: "Refund order 7",
+        }
         let paused = try {
-            handle_ticket("run-mem", "thread-mem", "cust-mem", "Refund order 7", model)?
+            handle_ticket(ticket, model)?
         } catch {
             bloody.Error.Waiting { name, ask } => "$name:$ask",
             _ => ?,
@@ -28,10 +34,10 @@ test "support agent waits for approval, persists thread and notes, and replays w
         assert bloody.answer("run-mem", "refund-7", true)?
         assert !bloody.answer("run-mem", "refund-7", false)?
 
-        let done = handle_ticket("run-mem", "thread-mem", "cust-mem", "Refund order 7", model)?
+        let done = handle_ticket(ticket, model)?
         assert done == "Order 7 has been refunded 2500 cents."
 
-        let replayed = handle_ticket("run-mem", "thread-mem", "cust-mem", "Refund order 7", model)?
+        let replayed = handle_ticket(ticket, model)?
         assert replayed == done
 
         let thread = bloody.agents.Thread.load("thread-mem")?
@@ -57,8 +63,14 @@ test "support agent completes full wait and resume flow on file storage with Mem
     provide { std.sys.MemFs, bloody.file.Files("runs"), ai.Fake(move script) } {
         bloody.agents.Notes.save("cust-file", CustomerNote { tier: "platinum", preferred_contact: "phone" })?
         let model = ai.anthropic("demo-model", "offline-key")
+        let ticket = Ticket {
+            run_id: "run-file",
+            thread_id: "thread-file",
+            customer_id: "cust-file",
+            message: "Refund order 7",
+        }
         let paused = try {
-            handle_ticket("run-file", "thread-file", "cust-file", "Refund order 7", model)?
+            handle_ticket(ticket, model)?
         } catch {
             bloody.Error.Waiting { name, ask } => "$name:$ask",
             _ => ?,
@@ -66,7 +78,7 @@ test "support agent completes full wait and resume flow on file storage with Mem
         assert paused == "refund-7:Approve refund of 2500 cents for order 7?"
         assert bloody.answer("run-file", "refund-7", true)?
 
-        let done = handle_ticket("run-file", "thread-file", "cust-file", "Refund order 7", model)?
+        let done = handle_ticket(ticket, model)?
         assert done == "Refund complete on disk."
 
         let thread = bloody.agents.Thread.load("thread-file")?
@@ -90,8 +102,14 @@ test "support agent handles refused refund approval" {
     ]
     provide { bloody.Storage.Memory, ai.Fake(move script) } {
         let model = ai.anthropic("demo-model", "offline-key")
+        let ticket = Ticket {
+            run_id: "run-refused",
+            thread_id: "thread-refused",
+            customer_id: "cust-none",
+            message: "Refund order 9",
+        }
         let paused = try {
-            handle_ticket("run-refused", "thread-refused", "cust-none", "Refund order 9", model)?
+            handle_ticket(ticket, model)?
         } catch {
             bloody.Error.Waiting { name, ask } => "$name:$ask",
             _ => ?,
@@ -99,7 +117,7 @@ test "support agent handles refused refund approval" {
         assert paused == "refund-9:Approve refund of 900 cents for order 9?"
         assert bloody.answer("run-refused", "refund-9", false)?
 
-        let done = handle_ticket("run-refused", "thread-refused", "cust-none", "Refund order 9", model)?
+        let done = handle_ticket(ticket, model)?
         assert done == "Refund for order 9 was declined."
 
         let thread = bloody.agents.Thread.load("thread-refused")?
