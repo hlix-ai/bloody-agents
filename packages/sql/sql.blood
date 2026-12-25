@@ -1,0 +1,242 @@
+/// Parameterized PostgreSQL and Cloudflare D1 `bloody.Storage` plug-ins over a `SqlDriver` service.
+namespace bloody.sql
+
+/// Failure reported by a `SqlDriver` implementation.
+@derive(Eq, Show)
+pub enum SqlError {
+    UniqueViolation,
+    Failed { why: str },
+}
+
+/// Minimal parameterized SQL execution contract supplied by a host database client.
+pub shareable service SqlDriver {
+    /// Executes a parameterized DML statement and returns the affected row count.
+    fn exec(sql: str, params: Vec<str>) -> u64 fails { SqlError }
+    /// Executes a parameterized query and returns rows of column strings.
+    fn query(sql: str, params: Vec<str>) -> Vec<Vec<str>> fails { SqlError }
+}
+
+/// PostgreSQL DDL creating the lock and append-only entry tables used by `PostgresStorage`.
+pub const POSTGRES_SCHEMA: str = "CREATE TABLE IF NOT EXISTS bloody_locks (\n    log_id TEXT PRIMARY KEY\n);\n\nCREATE TABLE IF NOT EXISTS bloody_entries (\n    log_id TEXT NOT NULL,\n    seq BIGINT NOT NULL,\n    entry TEXT NOT NULL,\n    PRIMARY KEY (log_id, seq)\n);\n"
+
+/// SQLite / Cloudflare D1 DDL creating the lock and append-only entry tables used by `D1Storage`.
+pub const D1_SCHEMA: str = "CREATE TABLE IF NOT EXISTS bloody_locks (\n    log_id TEXT PRIMARY KEY\n);\n\nCREATE TABLE IF NOT EXISTS bloody_entries (\n    log_id TEXT NOT NULL,\n    seq INTEGER NOT NULL,\n    entry TEXT NOT NULL,\n    PRIMARY KEY (log_id, seq)\n);\n"
+
+priv const PG_INSERT_LOCK: str = "INSERT INTO bloody_locks (log_id) VALUES ($1)"
+priv const PG_SELECT_ENTRIES: str = "SELECT entry FROM bloody_entries WHERE log_id = $1 ORDER BY seq ASC"
+priv const PG_INSERT_FIRST_ENTRY: str = "INSERT INTO bloody_entries (log_id, seq, entry) VALUES ($1, $2, $3)"
+priv const PG_INSERT_NEXT_ENTRY: str = "INSERT INTO bloody_entries (log_id, seq, entry) SELECT $1, $2, $3 WHERE (SELECT COUNT(*) FROM bloody_entries WHERE log_id = $1) = $2"
+priv const PG_DELETE_LOCK: str = "DELETE FROM bloody_locks WHERE log_id = $1"
+
+priv const D1_INSERT_LOCK: str = "INSERT INTO bloody_locks (log_id) VALUES (?1)"
+priv const D1_SELECT_ENTRIES: str = "SELECT entry FROM bloody_entries WHERE log_id = ?1 ORDER BY seq ASC"
+priv const D1_INSERT_FIRST_ENTRY: str = "INSERT INTO bloody_entries (log_id, seq, entry) VALUES (?1, ?2, ?3)"
+priv const D1_INSERT_NEXT_ENTRY: str = "INSERT INTO bloody_entries (log_id, seq, entry) SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM bloody_entries WHERE log_id = ?1) = ?2"
+priv const D1_DELETE_LOCK: str = "DELETE FROM bloody_locks WHERE log_id = ?1"
+
+/// PostgreSQL-backed `bloody.Storage` using `$1`/`$2`/`$3` parameterized statements.
+pub layer PostgresStorage: bloody.Storage needs { SqlDriver } {
+    fn open(log: str) -> Vec<str> fails { bloody.Storage.Error } {
+        open_log(PG_INSERT_LOCK, PG_SELECT_ENTRIES, PG_DELETE_LOCK, log)?
+    }
+    fn append(log: str, at: u64, entry: str) fails { bloody.Storage.Error } {
+        append_entry(PG_INSERT_FIRST_ENTRY, PG_INSERT_NEXT_ENTRY, log, at, entry)?
+    }
+    fn close(log: str) {
+        release_lock(PG_DELETE_LOCK, log)
+    }
+}
+
+/// Cloudflare D1 (SQLite)-backed `bloody.Storage` using `?1`/`?2`/`?3` parameterized statements.
+pub layer D1Storage: bloody.Storage needs { SqlDriver } {
+    fn open(log: str) -> Vec<str> fails { bloody.Storage.Error } {
+        open_log(D1_INSERT_LOCK, D1_SELECT_ENTRIES, D1_DELETE_LOCK, log)?
+    }
+    fn append(log: str, at: u64, entry: str) fails { bloody.Storage.Error } {
+        append_entry(D1_INSERT_FIRST_ENTRY, D1_INSERT_NEXT_ENTRY, log, at, entry)?
+    }
+    fn close(log: str) {
+        release_lock(D1_DELETE_LOCK, log)
+    }
+}
+
+@derive(Eq, Show)
+priv struct SqlRow {
+    seq: u64,
+    entry: str,
+}
+
+priv struct SqlState {
+    locks: Set<str>,
+    entries: Map<str, Vec<SqlRow>>,
+}
+
+@derive(Copy, Eq)
+priv enum EntryInsert {
+    Inserted,
+    Duplicate,
+    SequenceMismatch,
+}
+
+/// In-memory `SqlDriver` enforcing lock primary keys, entry primary keys, and sequence counts.
+pub layer InMemorySqlDriver: SqlDriver {
+    let state: std.sync.Mutex<SqlState> = std.sync.Mutex.new(SqlState { locks: Set.new(), entries: Map.new() })
+    fn exec(sql: str, params: Vec<str>) -> u64 fails { SqlError } {
+        if sql == PG_INSERT_LOCK || sql == D1_INSERT_LOCK {
+            require_param_count(params, 1u64, "lock insert")?
+            let target = params[0].clone()
+            let acquired: bool = state.with { mut s => s.locks.insert(target) }
+            if !acquired { fail SqlError.UniqueViolation }
+            1u64
+        } else if sql == PG_DELETE_LOCK || sql == D1_DELETE_LOCK {
+            require_param_count(params, 1u64, "lock delete")?
+            let target = params[0].clone()
+            let removed: bool = state.with { mut s => s.locks.remove(target) }
+            if removed { 1u64 } else { 0u64 }
+        } else if sql == PG_INSERT_FIRST_ENTRY || sql == D1_INSERT_FIRST_ENTRY {
+            require_param_count(params, 3u64, "entry insert")?
+            let target = params[0].clone()
+            let seq = parse_seq(params[1])?
+            let payload = params[2].clone()
+            let inserted: bool = state.with { mut s =>
+                let existing: Vec<SqlRow> = s.entries.get_cloned(target) ?? []
+                match insert_sorted_row(existing, seq, payload) {
+                    .Some(updated) => {
+                        s.entries.insert(target.clone(), updated)
+                        true
+                    },
+                    .None => false,
+                }
+            }
+            if !inserted { fail SqlError.UniqueViolation }
+            1u64
+        } else if sql == PG_INSERT_NEXT_ENTRY || sql == D1_INSERT_NEXT_ENTRY {
+            require_param_count(params, 3u64, "conditional entry insert")?
+            let target = params[0].clone()
+            let seq = parse_seq(params[1])?
+            let payload = params[2].clone()
+            let outcome: EntryInsert = state.with { mut s =>
+                let existing: Vec<SqlRow> = s.entries.get_cloned(target) ?? []
+                if existing.len() != seq {
+                    EntryInsert.SequenceMismatch
+                } else {
+                    match insert_sorted_row(existing, seq, payload) {
+                        .Some(updated) => {
+                            s.entries.insert(target.clone(), updated)
+                            EntryInsert.Inserted
+                        },
+                        .None => EntryInsert.Duplicate,
+                    }
+                }
+            }
+            match outcome {
+                .Inserted => 1u64,
+                .SequenceMismatch => 0u64,
+                .Duplicate => fail SqlError.UniqueViolation,
+            }
+        } else {
+            fail SqlError.Failed { why: "unsupported exec SQL statement" }
+        }
+    }
+    fn query(sql: str, params: Vec<str>) -> Vec<Vec<str>> fails { SqlError } {
+        if sql == PG_SELECT_ENTRIES || sql == D1_SELECT_ENTRIES {
+            require_param_count(params, 1u64, "entry select")?
+            let target = params[0].clone()
+            let rows: Vec<SqlRow> = state.with { s => s.entries.get_cloned(target) ?? [] }
+            let out: Vec<Vec<str>> = []
+            for row in rows {
+                out.push([row.entry.clone()])
+            }
+            out
+        } else {
+            fail SqlError.Failed { why: "unsupported query SQL statement" }
+        }
+    }
+}
+
+priv fn open_log(insert_lock: str, select_entries: str, delete_lock: str, log: str) -> Vec<str> needs { SqlDriver } fails { bloody.Storage.Error } {
+    let locked: Result<u64, SqlError> = try SqlDriver.exec(insert_lock, [log.clone()])
+    match locked {
+        .Ok(_) => {},
+        .Err(SqlError.UniqueViolation) => fail bloody.Storage.Error.Busy,
+        .Err(SqlError.Failed { why }) => fail bloody.Storage.Error.Failed { why: why.clone() },
+    }
+    let queried: Result<Vec<Vec<str>>, SqlError> = try SqlDriver.query(select_entries, [log.clone()])
+    match queried {
+        .Ok(rows) => {
+            let entries: Vec<str> = []
+            for row in rows {
+                if row.len() == 0 {
+                    release_lock(delete_lock, log)
+                    fail bloody.Storage.Error.Failed { why: "entry query returned a row with no columns" }
+                }
+                entries.push(row[0].clone())
+            }
+            entries
+        },
+        .Err(SqlError.UniqueViolation) => {
+            release_lock(delete_lock, log)
+            fail bloody.Storage.Error.Busy
+        },
+        .Err(SqlError.Failed { why }) => {
+            release_lock(delete_lock, log)
+            fail bloody.Storage.Error.Failed { why: why.clone() }
+        },
+    }
+}
+
+priv fn append_entry(insert_first: str, insert_next: str, log: str, at: u64, entry: str) needs { SqlDriver } fails { bloody.Storage.Error } {
+    let statement = if at == 0 { insert_first.clone() } else { insert_next.clone() }
+    let seq = if at == 0 { "0" } else { "$at" }
+    let outcome: Result<u64, SqlError> = try SqlDriver.exec(statement, [log.clone(), seq, entry.clone()])
+    match outcome {
+        .Ok(affected) => {
+            if affected == 0 { fail bloody.Storage.Error.Conflict }
+        },
+        .Err(SqlError.UniqueViolation) => fail bloody.Storage.Error.Conflict,
+        .Err(SqlError.Failed { why }) => fail bloody.Storage.Error.Failed { why: why.clone() },
+    }
+}
+
+/// Best-effort lock release; `Storage.close` cannot propagate errors, so a failed delete leaves the lock `Busy`.
+priv fn release_lock(delete_lock: str, log: str) needs { SqlDriver } {
+    let outcome: Result<u64, SqlError> = try SqlDriver.exec(delete_lock, [log.clone()])
+    match outcome {
+        .Ok(_) => {},
+        .Err(SqlError.UniqueViolation) => {},
+        .Err(SqlError.Failed { .. }) => {},
+    }
+}
+
+priv fn require_param_count(params: Vec<str>, expected: u64, label: str) fails { SqlError } {
+    if params.len() != expected {
+        fail SqlError.Failed { why: "$label expects $expected parameter(s), got ${params.len()}" }
+    }
+}
+
+priv fn parse_seq(raw: str) -> u64 fails { SqlError } {
+    try {
+        std.num.parse_u64(raw)?
+    } catch {
+        std.Malformed { .. } => fail SqlError.Failed { why: "invalid seq parameter: expected unsigned integer" },
+        std.Overflow {} => fail SqlError.Failed { why: "invalid seq parameter: value overflows u64" },
+    }
+}
+
+/// Returns a copy of `rows` with `(seq, entry)` inserted in ascending `seq` order, or `None` on duplicate `seq`.
+priv fn insert_sorted_row(rows: Vec<SqlRow>, seq: u64, entry: str) -> Option<Vec<SqlRow>> {
+    let next: Vec<SqlRow> = []
+    let placed = false
+    for row in rows {
+        if row.seq == seq { return .None }
+        if !placed && seq < row.seq {
+            next.push(SqlRow { seq, entry: entry.clone() })
+            placed = true
+        }
+        next.push(SqlRow { seq: row.seq, entry: row.entry.clone() })
+    }
+    if !placed {
+        next.push(SqlRow { seq, entry: entry.clone() })
+    }
+    .Some(next)
+}
