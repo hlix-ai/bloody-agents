@@ -38,6 +38,16 @@ pub fn Schedule.parse_cron(name: str, expr: str) -> Schedule fails { ScheduleErr
     let day_of_month = parse_cron_field(expr, fields[2].clone(), 1u8, 31u8, "day_of_month")?
     let month = parse_cron_field(expr, fields[3].clone(), 1u8, 12u8, "month")?
     let day_of_week = parse_cron_field(expr, fields[4].clone(), 0u8, 6u8, "day_of_week")?
+    if day_of_month is .Some(d) {
+        if month is .Some(m) {
+            if (m == 2u8 && d > 29u8) || ((m == 4u8 || m == 6u8 || m == 9u8 || m == 11u8) && d > 30u8) {
+                fail ScheduleError.InvalidExpr {
+                    expr: expr.clone(),
+                    why: "impossible calendar date: month $m has no day $d",
+                }
+            }
+        }
+    }
     Schedule {
         name: name.clone(),
         cadence: Cadence.Cron { minute, hour, day_of_month, month, day_of_week },
@@ -49,7 +59,10 @@ pub fn Schedule.next_run_ms(s: Schedule, after_ms: u64) -> u64 {
     match s.cadence {
         .EveryMs { interval_ms } => {
             if interval_ms == 0u64 { return after_ms }
-            ((after_ms / interval_ms) + 1u64) * interval_ms
+            let rem = after_ms % interval_ms
+            let delta = interval_ms - rem
+            let max_u64 = 0xffff_ffff_ffff_ffffu64
+            if delta > max_u64 - after_ms { max_u64 } else { after_ms + delta }
         },
         .Cron { minute, hour, day_of_month, month, day_of_week } => {
             next_cron_ms(after_ms, minute, hour, day_of_month, month, day_of_week)
@@ -110,17 +123,53 @@ priv fn next_cron_ms(
     month: Option<u8>,
     day_of_week: Option<u8>,
 ) -> u64 {
-    let start_minute = after_ms / 60_000u64 + 1u64
-    for offset in 0..527_040u64 {
-        let total_minutes = start_minute + offset
-        let minute_of_day = total_minutes % 1_440u64
-        if !field_matches(minute, minute_of_day % 60u64) { continue }
-        if !field_matches(hour, minute_of_day / 60u64) { continue }
+    let max_u64 = 0xffff_ffff_ffff_ffffu64
+    let max_min = max_u64 / 60_000u64
+    let base_min = after_ms / 60_000u64
+    if base_min >= max_min { return max_u64 }
+    let total_minutes = base_min + 1u64
+    let days_checked: u64 = 0u64
+    while days_checked < 10_228u64 {
+        if total_minutes > max_min { return max_u64 }
         let total_days = total_minutes / 1_440u64
         let date = civil_from_days(total_days)
-        if !field_matches(day_of_month, date.day) { continue }
-        if !field_matches(month, date.month) { continue }
-        if !field_matches(day_of_week, date.weekday) { continue }
+        if !field_matches(day_of_month, date.day)
+            || !field_matches(month, date.month)
+            || !field_matches(day_of_week, date.weekday)
+        {
+            if total_days >= max_min / 1_440u64 { return max_u64 }
+            total_minutes = (total_days + 1u64) * 1_440u64
+            days_checked += 1u64
+            continue
+        }
+        let minute_of_day = total_minutes % 1_440u64
+        let cur_hour = minute_of_day / 60u64
+        if !field_matches(hour, cur_hour) {
+            let next_hour_total = total_minutes / 60u64 + 1u64
+            if next_hour_total > max_min / 60u64 { return max_u64 }
+            total_minutes = next_hour_total * 60u64
+            if (total_minutes % 1_440u64) == 0u64 { days_checked += 1u64 }
+            continue
+        }
+        let cur_min = minute_of_day % 60u64
+        if !field_matches(minute, cur_min) {
+            match minute {
+                .Some(target_m) => {
+                    let target = target_m.to_u64()
+                    let hour_base = (total_minutes / 60u64) * 60u64
+                    if target > cur_min {
+                        total_minutes = hour_base + target
+                    } else {
+                        let next_hour_total = total_minutes / 60u64 + 1u64
+                        if next_hour_total > max_min / 60u64 { return max_u64 }
+                        total_minutes = next_hour_total * 60u64
+                        if (total_minutes % 1_440u64) == 0u64 { days_checked += 1u64 }
+                    }
+                },
+                .None => { total_minutes += 1u64 },
+            }
+            continue
+        }
         return total_minutes * 60_000u64
     }
     after_ms

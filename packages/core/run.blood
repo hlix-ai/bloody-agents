@@ -66,7 +66,8 @@ pub fn Run.step_with<T: std.Json, E>(r: Run, name: str, opts: StepOptions, work:
     let attempt: u64 = 0
     loop {
         let outcome = work()
-        let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000u64
+        let now = std.sys.Clock.now()
+        let elapsed_ms = if now >= started { (now - started) / 1_000_000u64 } else { 0u64 }
         if opts.timeout_ms > 0 && elapsed_ms > opts.timeout_ms {
             fail Error.TimedOut { step: scoped_name(r, name), elapsed_ms, limit_ms: opts.timeout_ms }
         }
@@ -191,6 +192,7 @@ pub fn Run.all<T: std.Json + std.Portable + std.Clone>(r: Run, name: str, count:
 
 /// Copies entries from `from_id` before `before_step` into a new run `to_id`. Returns the number of entries copied.
 pub fn fork(from_id: str, to_id: str, before_step: str) -> u64 needs { Storage } fails { Error } {
+    if from_id == to_id { fail Error.Storage { error: Storage.Error.Conflict } }
     let source = try { Storage.open(from_id)? } catch { error => fail Error.Storage { error } }
     let to_copy: Vec<str> = []
     let unreadable: Option<str> = .None
@@ -210,6 +212,10 @@ pub fn fork(from_id: str, to_id: str, before_step: str) -> u64 needs { Storage }
     Storage.close(from_id)
     if unreadable is .Some(why) { fail Error.Unreadable { step: "", why } }
     let dest = try { Storage.open(to_id)? } catch { error => fail Error.Storage { error } }
+    if !dest.is_empty() {
+        Storage.close(to_id)
+        fail Error.Storage { error: Storage.Error.Conflict }
+    }
     let at = dest.len()
     let copied: u64 = 0
     for line in to_copy {

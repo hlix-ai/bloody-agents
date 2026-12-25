@@ -31,8 +31,10 @@ pub fn cosine_similarity(a: [f64], b: [f64]) -> f64 {
         norm_b += bv * bv
     }
     let denom = sqrt_f64(norm_a) * sqrt_f64(norm_b)
-    if denom == 0.0 { return 0.0 }
-    dot / denom
+    if !(denom > 0.0) { return 0.0 }
+    let res = dot / denom
+    if !(res >= -1.000001 && res <= 1.000001) { return 0.0 }
+    if res > 1.0 { 1.0 } else if res < -1.0 { -1.0 } else { res }
 }
 
 /// Stores and searches dense vectors partitioned by namespace.

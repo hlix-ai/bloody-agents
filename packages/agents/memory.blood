@@ -110,7 +110,7 @@ pub fn Window.apply(w: Window, messages: [ai.Message]) -> Vec<ai.Message> {
         if start == 0 || kept >= w.max_messages { break }
         let idx = start - 1
         let cost = message_chars(messages[idx])
-        if w.max_chars > 0 && used + cost > w.max_chars { break }
+        if w.max_chars > 0 && (cost > w.max_chars || used > w.max_chars - cost) { break }
         used += cost
         kept += 1
         start = idx
