@@ -1,0 +1,161 @@
+/// Self-repairing code generation loop backed by `bloody.verified`.
+namespace verified_coder
+
+/// One generated source file returned by the model.
+@derive(Eq, Show, std.Json, ai.Schema)
+pub struct CandidateFile {
+    pub path: str
+    pub text: str
+}
+
+/// Complete package candidate proposed by the model.
+@derive(Eq, Show, std.Json, ai.Schema)
+pub struct Candidate {
+    pub files: Vec<CandidateFile>
+}
+
+priv layer ScriptedModels(responses: Vec<str>): ai.Models {
+    let next: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    fn answer(_model: ai.Model, _chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        let idx = next.with { mut n =>
+            let current = n
+            n += 1
+            current
+        }
+        if idx >= responses.len() {
+            fail ai.Error.Setup { why: "no scripted response left for call $idx" }
+        }
+        emit(.Text { text: responses[idx].clone() })
+        emit(.Done { stop: .End, usage: ai.Usage { input: 10, output: 10 } })
+    }
+}
+
+/// Repeatedly asks the model for a `Candidate` until `bloody.verified.verify_default` accepts it.
+pub fn repair_until_verified(
+    run_id: str,
+    model: ai.Model,
+    task: str,
+    max_attempts: u64,
+) -> bloody.verified.Verified
+    needs { bloody.Storage, ai.Models, std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { bloody.Error, ai.Error, bloody.verified.Refused }
+{
+    if max_attempts == 0 {
+        fail bloody.verified.Refused.Tests { why: "max_attempts must be greater than zero" }
+    }
+    bloody.run<bloody.verified.Verified>(run_id) { r =>
+        let prompt = task.clone()
+        let last_refused: Option<bloody.verified.Refused> = .None
+        for attempt in 0..max_attempts {
+            let coder = bloody.agents.Agent {
+                name: "coder-$attempt",
+                instructions: "Return a JSON object matching Candidate with plain .blood files, contracts, and tests.",
+            }
+            let candidate = coder.generate_object<Candidate>(r, model, prompt)?
+            let files = to_verified_files(candidate)
+            let checked: Result<bloody.verified.Verified, bloody.verified.Refused> =
+                try bloody.verified.verify_default(files)
+            match move checked {
+                .Ok(verified) => return verified,
+                .Err(refused) => {
+                    let feedback = describe_refused(refused)
+                    prompt = "Previous candidate was refused. Fix the error and return all files again.\n\nTask:\n$task\n\nError:\n$feedback"
+                    last_refused = .Some(refused)
+                },
+            }
+        }
+        match last_refused {
+            .Some(refused) => fail refused,
+            .None => fail bloody.verified.Refused.Tests { why: "no attempts were run" },
+        }
+    }?
+}
+
+/// Runs a two-turn offline repair demo and prints the verified file and test counts.
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let broken = Candidate {
+        files: [
+            CandidateFile {
+                path: "half.blood",
+                text: "namespace generated\n\n/// Half of `x`.\npub fn half(x: u64) -> u64 requires x % 2 == 0 ensures { r => r * 2 == x } { x / 2 }\n",
+            },
+            CandidateFile {
+                path: "half_tests.blood",
+                text: "namespace generated\n\ntest \"half of four\" { assert half(4) == 3 }\n",
+            },
+        ],
+    }
+    let fixed = Candidate {
+        files: [
+            CandidateFile {
+                path: "half.blood",
+                text: "namespace generated\n\n/// Half of `x`.\npub fn half(x: u64) -> u64 requires x % 2 == 0 ensures { r => r * 2 == x } { x / 2 }\n",
+            },
+            CandidateFile {
+                path: "half_tests.blood",
+                text: "namespace generated\n\ntest \"half of four\" { assert half(4) == 2 }\n",
+            },
+        ],
+    }
+    let responses: Vec<str> = [std.json.encode(broken), std.json.encode(fixed)]
+    provide { bloody.Storage.Memory, ScriptedModels(responses) } {
+        let model = ai.anthropic("coder-model", "offline-key")
+        try {
+            let verified = repair_until_verified(
+                "verified-coder-demo",
+                model,
+                "Implement half(x) with requires/ensures and a passing test.",
+                2,
+            )?
+            println("verified files=${verified.files().len()} tests=${verified.tests()}")
+        } catch {
+            bloody.Error.Waiting { name, ask } => std.sys.Stdio.eprintln("verified-coder waiting on $name: $ask"),
+            bloody.Error.Sleeping { name, until_ms } => std.sys.Stdio.eprintln("verified-coder sleeping on $name until $until_ms"),
+            bloody.Error.SameName { step } => std.sys.Stdio.eprintln("verified-coder duplicate step: $step"),
+            bloody.Error.Unreadable { step, why } => std.sys.Stdio.eprintln("verified-coder unreadable $step: $why"),
+            bloody.Error.TooManyMoves { graph } => std.sys.Stdio.eprintln("verified-coder too many moves in $graph"),
+            bloody.Error.TimedOut { step, elapsed_ms, limit_ms } => std.sys.Stdio.eprintln("verified-coder timeout on $step ($elapsed_ms/$limit_ms ms)"),
+            bloody.Error.Storage { error } => std.sys.Stdio.eprintln("verified-coder storage error: $error"),
+            ai.Error.Provider { message, .. } => std.sys.Stdio.eprintln("verified-coder provider error: $message"),
+            ai.Error.Setup { why } => std.sys.Stdio.eprintln("verified-coder setup error: $why"),
+            ai.Error.Network { why } => std.sys.Stdio.eprintln("verified-coder network error: $why"),
+            ai.Error.TimedOut => std.sys.Stdio.eprintln("verified-coder model timed out"),
+            ai.Error.Garbled { why } => std.sys.Stdio.eprintln("verified-coder garbled stream: $why"),
+            ai.Error.Interrupted => std.sys.Stdio.eprintln("verified-coder interrupted"),
+            ai.Error.WrongShape { why, .. } => std.sys.Stdio.eprintln("verified-coder wrong shape: $why"),
+            ai.Error.Server { why } => std.sys.Stdio.eprintln("verified-coder server error: $why"),
+            ai.Error.TooManySteps => std.sys.Stdio.eprintln("verified-coder too many steps"),
+            bloody.verified.Refused.BadPath { path } => std.sys.Stdio.eprintln("verified-coder bad path: $path"),
+            bloody.verified.Refused.Check { why } => std.sys.Stdio.eprintln("verified-coder check failed: $why"),
+            bloody.verified.Refused.Lint { why } => std.sys.Stdio.eprintln("verified-coder lint failed: $why"),
+            bloody.verified.Refused.Tests { why } => std.sys.Stdio.eprintln("verified-coder tests failed: $why"),
+            bloody.verified.Refused.Gate { why } => std.sys.Stdio.eprintln("verified-coder gate failed: $why"),
+        }
+    }
+}
+
+priv fn to_verified_files(candidate: Candidate) -> Vec<bloody.verified.File> {
+    let files: Vec<bloody.verified.File> = []
+    for item in candidate.files {
+        files.push(bloody.verified.File { path: item.path.clone(), text: item.text.clone() })
+    }
+    files
+}
+
+priv fn describe_refused(refused: bloody.verified.Refused) -> str {
+    match refused {
+        .BadPath { path } => "Invalid file path: $path.",
+        .Check { why } => "Check failed:\n$why",
+        .Lint { why } => "Lint failed:\n$why",
+        .Tests { why } => "Tests failed:\n$why",
+        .Gate { why } => "Gate failed:\n$why",
+    }
+}
+
+priv fn println(text: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?
+    } catch {
+        err => std.sys.Stdio.eprintln("verified-coder write failed: $err"),
+    }
+}

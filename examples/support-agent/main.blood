@@ -1,0 +1,133 @@
+/// Offline support-agent example showing tool calls, threads, notes and human approval.
+namespace support_agent
+
+/// Tools exposed to the support agent model.
+@derive(Copy, std.Json, ai.Toolset)
+pub enum SupportTool {
+    /// Look up an order total in cents.
+    LookupOrder { id: u64 },
+    /// Request a refund for an order.
+    RefundOrder { id: u64, cents: u64 },
+}
+
+/// Durable customer preference note loaded into agent instructions.
+@derive(Eq, Show, std.Json)
+pub struct CustomerNote {
+    pub tier: str,
+    pub preferred_contact: str,
+}
+
+/// Handles one support ticket turn inside a durable run and thread.
+/// Refund requests pause the run until approved or refused with `bloody.answer`.
+pub fn handle_ticket(
+    run_id: str,
+    thread_id: str,
+    customer_id: str,
+    message: str,
+    model: ai.Model,
+) -> str needs { bloody.Storage, ai.Models } fails { bloody.Error, ai.Error } {
+    let instructions = build_instructions(customer_id)?
+    let agent = bloody.agents.Agent { name: "support", instructions }
+    let thread = bloody.agents.Thread.load(thread_id)?
+    bloody.run<str>(run_id) { r =>
+        agent.generate_in<SupportTool>(r, mut thread, model, message) { move tool =>
+            match tool {
+                .LookupOrder { id } => ai.Output { text: "order $id: ${lookup_order_cents(id)} cents" },
+                .RefundOrder { id, cents } => {
+                    if r.wait_for<bool>("refund-$id", "Approve refund of $cents cents for order $id?")? {
+                        ai.Output { text: "refunded $cents cents for order $id" }
+                    } else {
+                        ai.Output { text: "refund refused for order $id", failed: true }
+                    }
+                },
+            }
+        }?
+    }?
+}
+
+/// Runs an offline demo showing pause, `bloody.answer`, resume and completion.
+pub fn main() needs { std.sys.Stdio } {
+    let script: Vec<Vec<ai.Event>> = [
+        [
+            .ToolCall { id: "call-1", name: "LookupOrder", input: r#"{"id":7}"# },
+            .ToolCall { id: "call-2", name: "RefundOrder", input: r#"{"id":7,"cents":2500}"# },
+            .Done { stop: .ToolCalls, usage: ai.Usage { input: 10, output: 6 } },
+        ],
+        [
+            .Text { text: "Order 7 has been refunded 2500 cents." },
+            .Done { stop: .End, usage: ai.Usage { input: 12, output: 8 } },
+        ],
+    ]
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let note_saved: Result<bool, bloody.Error> = try {
+            bloody.agents.Notes.save("cust-7", CustomerNote { tier: "gold", preferred_contact: "email" })?
+            true
+        }
+        match note_saved {
+            .Err(err) => std.sys.Stdio.eprintln("support-agent failed to save note: $err"),
+            .Ok(_) => {
+                let model = ai.anthropic("demo-model", "offline-key")
+                let first = call_ticket("ticket-7", "thread-7", "cust-7", "Please refund order 7.", model)
+                say("step 1: $first")
+                let answered: Result<bool, bloody.Error> = try {
+                    bloody.answer("ticket-7", "refund-7", true)?
+                }
+                match answered {
+                    .Err(err) => std.sys.Stdio.eprintln("support-agent failed to record answer: $err"),
+                    .Ok(ok) => {
+                        say("step 2: answered refund-7 = $ok")
+                        let second = call_ticket("ticket-7", "thread-7", "cust-7", "Please refund order 7.", model)
+                        say("step 3: $second")
+                    },
+                }
+            },
+        }
+    }
+}
+
+priv fn build_instructions(customer_id: str) -> str needs { bloody.Storage } fails { bloody.Error } {
+    let base = "You are a helpful support agent."
+    match bloody.agents.Notes.load<CustomerNote>(customer_id)? {
+        .Some(note) => "$base Customer tier: ${note.tier}. Preferred contact: ${note.preferred_contact}.",
+        .None => base,
+    }
+}
+
+priv fn lookup_order_cents(id: u64) -> u64 {
+    if id == 7u64 { 2500u64 } else { id * 100u64 }
+}
+
+priv fn call_ticket(
+    run_id: str,
+    thread_id: str,
+    customer_id: str,
+    message: str,
+    model: ai.Model,
+) -> str needs { bloody.Storage, ai.Models } {
+    let outcome: Result<str, ai.Error> = try {
+        try {
+            handle_ticket(run_id, thread_id, customer_id, message, model)?
+        } catch {
+            bloody.Error.Waiting { name, ask } => "WAITING:$name:$ask",
+            bloody.Error.Sleeping { name, until_ms } => "SLEEPING:$name:$until_ms",
+            bloody.Error.SameName { step } => "ERROR:duplicate step $step",
+            bloody.Error.Unreadable { step, why } => "ERROR:unreadable $step: $why",
+            bloody.Error.TooManyMoves { graph } => "ERROR:too many moves in $graph",
+            bloody.Error.TimedOut { step, elapsed_ms, limit_ms } => "ERROR:timeout $step ($elapsed_ms/$limit_ms ms)",
+            bloody.Error.Storage { error } => "ERROR:storage $error",
+            _ => ?,
+        }
+    }
+    match outcome {
+        .Ok(text) => text,
+        .Err(err) => "ERROR:model $err",
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))?
+    } catch {
+        err => std.sys.Stdio.eprintln("support-agent output error: $err"),
+    }
+}
