@@ -1,0 +1,79 @@
+/// Declarative role-based access control policies for HTTP run routes.
+namespace bloody.serve
+
+/// Allows requests matching `method` and `path_pattern` for any listed role.
+/// An empty `allowed_roles` list allows any authenticated principal.
+@derive(Eq, Show, std.Json)
+pub struct PolicyRule {
+    pub method: Method,
+    pub path_pattern: str,
+    pub allowed_roles: Vec<str> = [],
+}
+
+/// Ordered list of authorization rules evaluated first-match-wins with default deny.
+@derive(Eq, Show, std.Json)
+pub struct Policy {
+    pub rules: Vec<PolicyRule> = [],
+}
+
+/// Appends a rule allowing `method` requests matching `path_pattern` for `allowed_roles`.
+pub fn Policy.allow(mut p: Policy, method: Method, path_pattern: str, allowed_roles: Vec<str>) {
+    p.rules.push(PolicyRule {
+        method,
+        path_pattern: path_pattern.clone(),
+        allowed_roles: allowed_roles.clone(),
+    })
+}
+
+/// Evaluates `p` against `principal` and `req`. Returns `false` when no rule matches.
+pub fn Policy.authorize(p: Policy, principal: Principal, req: Request) -> bool {
+    for rule in p.rules {
+        if rule.method == req.method {
+            if match_path(rule.path_pattern, req.path) is .Some(_) {
+                if rule.allowed_roles.is_empty() { return true }
+                for role in rule.allowed_roles {
+                    if principal.has_role(role) { return true }
+                }
+                return false
+            }
+        }
+    }
+    false
+}
+
+/// Routes `GET /health` publicly, authenticates all other requests with `Auth.verify`,
+/// enforces `policy`, then routes `POST /runs/:id`, `POST /runs/:id/answer` and `GET /runs/:id/watch`.
+pub fn dispatch_policy(req: Request, policy: Policy, on_run: (Principal, str, str) -> Result<str, bloody.Error>) -> Response needs { bloody.Storage, Auth } {
+    if req.method == .GET {
+        if match_path("/health", req.path) is .Some(_) {
+            return Response.json(200, HealthReply { status: "ok" })
+        }
+    }
+    let principal: Principal = try {
+        Auth.verify(req)?
+    } catch {
+        AuthError.Missing => return Response.error(401, "missing authorization"),
+        AuthError.Invalid { why } => return Response.error(401, "invalid authorization: $why"),
+        AuthError.Forbidden { why } => return Response.error(403, "forbidden: $why"),
+    }
+    if !policy.authorize(principal, req) {
+        return Response.error(403, "forbidden by policy")
+    }
+    if req.method == .POST {
+        if match_path("/runs/:id", req.path) is .Some(params) {
+            let id = params.get_cloned("id") ?? ""
+            return run_response(id, on_run(principal, id, req.body))
+        }
+        if match_path("/runs/:id/answer", req.path) is .Some(params) {
+            let id = params.get_cloned("id") ?? ""
+            return handle_answer(id, req.body)
+        }
+    }
+    if req.method == .GET {
+        if match_path("/runs/:id/watch", req.path) is .Some(params) {
+            let id = params.get_cloned("id") ?? ""
+            return handle_watch(id, req)
+        }
+    }
+    Response.error(404, "not found")
+}
