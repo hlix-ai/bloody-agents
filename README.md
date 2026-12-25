@@ -23,7 +23,7 @@ Good manners, enforced by the type checker.
 
 ## Requirements
 
-- [Blood](https://github.com/anomalyco/blood/releases) **0.0.23+** (this workspace does not hard-pin a compiler version; run `blood update` to stay current)
+- [Blood](https://github.com/anomalyco/blood/releases) **0.0.23+** (`workspace.blood` pins `toolchain: "0.0.23"`; override with `BLOOD_TOOLCHAIN` or update with `blood toolchain use`)
 - Model dependency: [Type O](https://github.com/oorestisime/type-o) (`b00f02506e10f2ee028bcda2f06c4b6ded5f6430`)
 - No API key is required to run tests or examples
 
@@ -163,7 +163,25 @@ Use `bloody.serve.dispatch_stream` for `POST /runs/:id/stream` (and `POST /runs/
 
 ## Security
 
-Blood is pre-alpha software and its native TLS implementation has not been audited. On Cloudflare Workers and other edge hosts, outbound HTTPS terminates TLS via the platform `fetch` runtime. In native Blood programs, live model calls use Blood's pre-alpha TLS stack. Report vulnerabilities privately through the repository's Security tab.
+Blood is pre-alpha software and its native TLS implementation has not been audited. On Cloudflare Workers and other edge hosts, outbound HTTPS terminates TLS via the platform `fetch` runtime. In native Blood programs, live model calls use Blood's pre-alpha TLS stack. Report vulnerabilities privately via GitHub Private Vulnerability Reporting — see [SECURITY.md](SECURITY.md).
+
+### Process execution (`bloody.verified`)
+
+`packages/verified/verified.blood` calls `std.sys.Process.run` and `std.sys.Process.run_status` because the verification gate must invoke the Blood toolchain (`check`, `lint`, and `test`) to certify model-generated code. Safety measures:
+
+- **No shell invocation:** commands are constructed with `std.sys.command` and explicit `std.sys.arg` calls, never interpolated into a shell string.
+- **Fixed compiler verbs:** arguments passed to the compiler are hardcoded literals (`"check"`, `"lint"`, `"test"`), never built from untrusted text.
+- **Filename validation:** `is_plain` rejects paths containing `/`, `\`, or manifest names (`package.blood`, `workspace.blood`) and requires a `.blood` suffix.
+- **Capability-stripped sandbox manifest:** generated files are written into an isolated temporary directory alongside a generated `package.blood` setting `caps: []` and `test_caps: []`.
+- **Timeouts:** every compiler invocation sets a 60-second timeout (`60_000_000_000` ns).
+- **Binary resolution:** the Blood binary path comes only from the caller (`verify`) or `BLOOD_UNDER_TEST` / `blood` on `PATH` (`verify_default`).
+
+### WebAssembly FFI bridge (`bloody.workers.wasm`)
+
+`packages/workers/wasm/package.blood` declares `ffi: Ffi { symbols: ["bloody_*"], common: Link { ld_flags: ["--allow-undefined"] } }` so the standalone Wasm `cdylib` can link the 10 narrow `extern service Js` host imports (`bloody_fetch`, `bloody_next_len`, `bloody_next_take`, `bloody_emit`, `bloody_storage_open`, `bloody_storage_entry_len`, `bloody_storage_entry_take`, `bloody_storage_append`, `bloody_storage_close`, `bloody_now_ms`) implemented by `packages/workers/runtime.mjs` for Cloudflare Workers JSPI.
+
+- **No bundled C code:** `--allow-undefined` is used strictly so the `bloody_*` imports resolve against the JS host module at Wasm instantiation time.
+- **Narrow surface:** the module exports only `bloody_probe` and `bloody_dispatch`.
 
 ## License
 

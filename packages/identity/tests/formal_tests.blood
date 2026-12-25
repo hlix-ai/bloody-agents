@@ -1,0 +1,46 @@
+/// Cryptographic claim integrity and constant-time comparison properties for `bloody.identity`.
+namespace bloody.identity
+
+test "issue_claim and verify_claim round-trip before expiry and reject at or after expiry" {
+    verify.property(.{ name: "identity_expiry", seed: 901u64, trials: 150u64 }) { mut t =>
+        let issued = t.uint_span(1u64, 1_000_000u64)
+        let ttl = t.uint_span(1u64, 10_000u64)
+        let id = AgentIdentity { id: "agent-${t.uint_span(1u64, 99u64)}", issuer: "svc", roles: ["reader"] }
+        provide { HmacIdentity("secret-key") } {
+            let claim = issue_claim(id, issued, ttl, "nonce-${t.uint_span(1u64, 9999u64)}")
+            let ok_before = (try verify_claim(claim, issued + ttl - 1u64)) is .Ok(_)
+            let err_at = (try verify_claim(claim, issued + ttl)) is .Err(IdentityError.Expired { .. })
+            let err_after = (try verify_claim(claim, issued + ttl + 1u64)) is .Err(IdentityError.Expired { .. })
+            ok_before && err_at && err_after
+        }
+    }
+}
+
+test "verify_claim rejects any tampered field or signature" {
+    verify.property(.{ name: "identity_tamper", seed: 902u64, trials: 150u64 }) { mut t =>
+        let id = AgentIdentity { id: "agent-1", issuer: "issuer-a", roles: ["user"] }
+        provide { HmacIdentity("secret-key") } {
+            let claim = issue_claim(id, 1_000u64, 5_000u64, "n-123")
+            let field = t.pick(6u64)
+            match field {
+                0u64 => { claim.agent_id = "agent-2" },
+                1u64 => { claim.issuer = "issuer-b" },
+                2u64 => { claim.roles = ["admin"] },
+                3u64 => { claim.issued_at_ms = 999u64 },
+                4u64 => { claim.expires_at_ms = 9_999u64 },
+                _ => { claim.nonce = "n-124" },
+            }
+            let res: Result<AgentIdentity, IdentityError> = try verify_claim(claim, 2_000u64)
+            res is .Err(IdentityError.InvalidSignature)
+        }
+    }
+}
+
+test "constant_time_eq agrees with string equality" {
+    verify.property(.{ name: "constant_time_eq", seed: 903u64, trials: 150u64 }) { mut t =>
+        let pool = ["", "a", "abc", "abd", "abcd", "deadbeef"]
+        let a = pool[t.pick(pool.len())]
+        let b = pool[t.pick(pool.len())]
+        constant_time_eq(a, b) == (a == b)
+    }
+}

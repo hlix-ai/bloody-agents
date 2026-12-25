@@ -1,6 +1,8 @@
 /// Requests, responses, SSE encoding and run routing as plain values. No sockets, no powers.
 Package {
     name: "bloody.serve"
+    version: "0.1.0"
     caps: []
     deps: [Dep { name: "bloody", caps: [] }]
+    test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]
 }

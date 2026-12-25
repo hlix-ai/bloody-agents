@@ -1,0 +1,294 @@
+/// Exhaustive Storage model conformance proofs for `PostgresStorage` and `D1Storage`.
+namespace bloody.sql
+
+@derive(Eq, Hash, Copy, Show)
+priv enum FmSqlOutcome {
+    Init,
+    OkOpen { len: u8 },
+    OkAppend,
+    OkClose,
+    Busy,
+    Conflict,
+}
+
+@derive(Eq, Hash, Copy)
+priv struct FmSqlLog {
+    locked: bool,
+    len: u8,
+}
+
+@derive(Eq, Hash, Copy)
+priv struct FmSqlState {
+    a: FmSqlLog,
+    b: FmSqlLog,
+    last: FmSqlOutcome,
+}
+
+@derive(Eq, Hash, Copy, Show)
+priv enum FmSqlAct {
+    OpenA,
+    OpenB,
+    AppendA { at: u8 },
+    AppendB { at: u8 },
+    CloseA,
+    CloseB,
+}
+
+@derive(Copy)
+priv struct FmSqlModel {}
+
+priv fn fm_sql_step(s: FmSqlState, a: FmSqlAct) -> Option<FmSqlState> {
+    let n = s
+    match a {
+        .OpenA => {
+            if s.a.locked {
+                n.last = .Busy
+            } else {
+                n.a.locked = true
+                n.last = .OkOpen { len: s.a.len }
+            }
+        },
+        .OpenB => {
+            if s.b.locked {
+                n.last = .Busy
+            } else {
+                n.b.locked = true
+                n.last = .OkOpen { len: s.b.len }
+            }
+        },
+        .AppendA { at } => {
+            if !s.a.locked { return .None }
+            if at == s.a.len {
+                if s.a.len >= 2u8 { return .None }
+                n.a.len += 1u8
+                n.last = .OkAppend
+            } else {
+                n.last = .Conflict
+            }
+        },
+        .AppendB { at } => {
+            if !s.b.locked { return .None }
+            if at == s.b.len {
+                if s.b.len >= 2u8 { return .None }
+                n.b.len += 1u8
+                n.last = .OkAppend
+            } else {
+                n.last = .Conflict
+            }
+        },
+        .CloseA => {
+            if !s.a.locked { return .None }
+            n.a.locked = false
+            n.last = .OkClose
+        },
+        .CloseB => {
+            if !s.b.locked { return .None }
+            n.b.locked = false
+            n.last = .OkClose
+        },
+    }
+    .Some(n)
+}
+
+impl verify.Model<FmSqlState, FmSqlAct> for FmSqlModel {
+    fn init(_m: Self, mut out: Vec<FmSqlState>) {
+        out.push(FmSqlState {
+            a: FmSqlLog { locked: false, len: 0u8 },
+            b: FmSqlLog { locked: false, len: 0u8 },
+            last: .Init,
+        })
+    }
+    fn actions(_m: Self, s: FmSqlState, mut out: Vec<FmSqlAct>) {
+        let all: [FmSqlAct; 10] = [
+            .OpenA,
+            .OpenB,
+            .AppendA { at: 0u8 },
+            .AppendA { at: 1u8 },
+            .AppendA { at: 2u8 },
+            .AppendB { at: 0u8 },
+            .AppendB { at: 1u8 },
+            .AppendB { at: 2u8 },
+            .CloseA,
+            .CloseB,
+        ]
+        for i in 0..10 {
+            if fm_sql_step(s, all[i]) is .Some(_) {
+                out.push(all[i])
+            }
+        }
+    }
+    fn step(_m: Self, s: FmSqlState, a: FmSqlAct) -> Option<FmSqlState> {
+        fm_sql_step(s, a)
+    }
+    fn check(_m: Self, s: FmSqlState, mut broken: Vec<verify.FailureId>) {
+        if s.a.len > 2u8 || s.b.len > 2u8 {
+            broken.push(verify.FailureId.invariant("len", .Custom("exceeded-bound")))
+        }
+    }
+}
+
+impl verify.Named<FmSqlAct> for FmSqlModel {
+    fn action_name(_m: Self, a: FmSqlAct) -> str {
+        match a {
+            .OpenA => "open_a",
+            .OpenB => "open_b",
+            .AppendA { at } => "append_a_$at",
+            .AppendB { at } => "append_b_$at",
+            .CloseA => "close_a",
+            .CloseB => "close_b",
+        }
+    }
+}
+
+priv fn fm_replay_sql_ops(ops: [FmSqlAct]) -> FmSqlState needs { bloody.Storage } {
+    let log_a = "run'; DROP TABLE bloody_entries;--"
+    let log_b = "b"
+    let a_locked = false
+    let b_locked = false
+    let a_len: u8 = 0u8
+    let b_len: u8 = 0u8
+    let last: FmSqlOutcome = .Init
+    for op in ops {
+        match op {
+            .OpenA => {
+                let res: Result<Vec<str>, bloody.Storage.Error> = try bloody.Storage.open(log_a)
+                match res {
+                    .Ok(lines) => {
+                        a_locked = true
+                        a_len = lines.len().to_u8()
+                        last = .OkOpen { len: a_len }
+                    },
+                    .Err(bloody.Storage.Error.Busy) => { last = .Busy },
+                    .Err(_) => { last = .Conflict },
+                }
+            },
+            .OpenB => {
+                let res: Result<Vec<str>, bloody.Storage.Error> = try bloody.Storage.open(log_b)
+                match res {
+                    .Ok(lines) => {
+                        b_locked = true
+                        b_len = lines.len().to_u8()
+                        last = .OkOpen { len: b_len }
+                    },
+                    .Err(bloody.Storage.Error.Busy) => { last = .Busy },
+                    .Err(_) => { last = .Conflict },
+                }
+            },
+            .AppendA { at } => {
+                let res: Result<(), bloody.Storage.Error> = try bloody.Storage.append(log_a, at.to_u64(), "entry-$at")
+                match res {
+                    .Ok(_) => {
+                        a_len += 1u8
+                        last = .OkAppend
+                    },
+                    .Err(bloody.Storage.Error.Conflict) => { last = .Conflict },
+                    .Err(_) => { last = .Busy },
+                }
+            },
+            .AppendB { at } => {
+                let res: Result<(), bloody.Storage.Error> = try bloody.Storage.append(log_b, at.to_u64(), "entry-$at")
+                match res {
+                    .Ok(_) => {
+                        b_len += 1u8
+                        last = .OkAppend
+                    },
+                    .Err(bloody.Storage.Error.Conflict) => { last = .Conflict },
+                    .Err(_) => { last = .Busy },
+                }
+            },
+            .CloseA => {
+                bloody.Storage.close(log_a)
+                a_locked = false
+                last = .OkClose
+            },
+            .CloseB => {
+                bloody.Storage.close(log_b)
+                b_locked = false
+                last = .OkClose
+            },
+        }
+    }
+    FmSqlState {
+        a: FmSqlLog { locked: a_locked, len: a_len },
+        b: FmSqlLog { locked: b_locked, len: b_len },
+        last,
+    }
+}
+
+priv struct FmPgSut {
+    ops: Vec<FmSqlAct>,
+    observed: FmSqlState,
+}
+
+impl verify.Sut<FmSqlState, FmSqlAct> for FmPgSut {
+    fn reset(mut sut: Self) {
+        sut.ops = []
+        sut.observed = FmSqlState {
+            a: FmSqlLog { locked: false, len: 0u8 },
+            b: FmSqlLog { locked: false, len: 0u8 },
+            last: .Init,
+        }
+    }
+    fn apply(mut sut: Self, a: FmSqlAct) fails { verify.Refused } {
+        sut.ops.push(a)
+        sut.observed = provide { InMemorySqlDriver, PostgresStorage } {
+            fm_replay_sql_ops(sut.ops)
+        }
+    }
+    fn observe(sut: Self) -> FmSqlState {
+        sut.observed
+    }
+}
+
+priv struct FmD1Sut {
+    ops: Vec<FmSqlAct>,
+    observed: FmSqlState,
+}
+
+impl verify.Sut<FmSqlState, FmSqlAct> for FmD1Sut {
+    fn reset(mut sut: Self) {
+        sut.ops = []
+        sut.observed = FmSqlState {
+            a: FmSqlLog { locked: false, len: 0u8 },
+            b: FmSqlLog { locked: false, len: 0u8 },
+            last: .Init,
+        }
+    }
+    fn apply(mut sut: Self, a: FmSqlAct) fails { verify.Refused } {
+        sut.ops.push(a)
+        sut.observed = provide { InMemorySqlDriver, D1Storage } {
+            fm_replay_sql_ops(sut.ops)
+        }
+    }
+    fn observe(sut: Self) -> FmSqlState {
+        sut.observed
+    }
+}
+
+test "PostgresStorage conforms to the Storage model on every reachable edge" {
+    let sp = verify.spec<FmSqlModel, FmSqlState, FmSqlAct>(FmSqlModel {})
+    let space = sp.explore(.{ name: "pg_storage", max_states: .Some(10_000) })
+    let sut = FmPgSut {
+        ops: [],
+        observed: FmSqlState {
+            a: FmSqlLog { locked: false, len: 0u8 },
+            b: FmSqlLog { locked: false, len: 0u8 },
+            last: .Init,
+        },
+    }
+    sp.conform(space, mut sut, .{ name: "pg_storage" })
+}
+
+test "D1Storage conforms to the Storage model on every reachable edge" {
+    let sp = verify.spec<FmSqlModel, FmSqlState, FmSqlAct>(FmSqlModel {})
+    let space = sp.explore(.{ name: "d1_storage", max_states: .Some(10_000) })
+    let sut = FmD1Sut {
+        ops: [],
+        observed: FmSqlState {
+            a: FmSqlLog { locked: false, len: 0u8 },
+            b: FmSqlLog { locked: false, len: 0u8 },
+            last: .Init,
+        },
+    }
+    sp.conform(space, mut sut, .{ name: "d1_storage" })
+}

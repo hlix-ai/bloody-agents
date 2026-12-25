@@ -1,6 +1,8 @@
 /// GUI computer-use service abstraction, bounds/key guards and durable approval steps.
 Package {
     name: "bloody.computer"
+    version: "0.1.0"
     caps: []
     deps: [Dep { name: "bloody", caps: [] }]
+    test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]
 }

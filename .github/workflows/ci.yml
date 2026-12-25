@@ -18,6 +18,7 @@ jobs:
   verify:
     name: verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -29,10 +30,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "26"
 
@@ -42,7 +43,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang
 
+      - name: Install system tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm lld
+          echo "BLOOD_WASM_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          echo "BLOOD_WASM_LD=$(brew --prefix lld)/bin/wasm-ld" >> "$GITHUB_ENV"
+
       - name: Ensure Rust stable wasm-ld (LLD 23+)
+        if: runner.os == 'Linux'
         run: |
           rustup update stable --no-self-update
           for candidate in "$HOME"/.rustup/toolchains/stable-*/lib/rustlib/*/bin/gcc-ld/wasm-ld; do
@@ -74,18 +83,25 @@ jobs:
           fi
           DEST="$HOME/.blood/toolchains/v${VERSION}"
           mkdir -p "$DEST" "$HOME/.blood/bin"
-          tar -xzf "$ARCHIVE" -C "$DEST" --strip-components=1 2>/dev/null || tar -xzf "$ARCHIVE" -C "$DEST"
+          tar -xzf "$ARCHIVE" -C "$DEST"
           if [ -x "$DEST/blood" ]; then
-            ln -sfn "$DEST/blood" "$HOME/.blood/bin/blood"
+            BLOOD_BIN="$DEST/blood"
           elif [ -x "$DEST/bin/blood" ]; then
-            ln -sfn "$DEST/bin/blood" "$HOME/.blood/bin/blood"
+            BLOOD_BIN="$DEST/bin/blood"
           else
+            BLOOD_BIN="$(find "$DEST" -maxdepth 3 -name blood -type f -perm -u+x | head -n 1 || true)"
+          fi
+          if [ -z "$BLOOD_BIN" ] || [ ! -x "$BLOOD_BIN" ]; then
             echo "error: could not locate blood binary in $DEST" >&2
             find "$DEST" -maxdepth 3 >&2
             exit 1
           fi
+          ln -sfn "$BLOOD_BIN" "$HOME/.blood/bin/blood"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
+
+      - name: Fetch Blood packages
+        run: blood pkg fetch
 
       - name: Run full verification suite
         run: ./scripts/verify.sh

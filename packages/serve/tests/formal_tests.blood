@@ -1,0 +1,57 @@
+/// Authorization and default-deny property proofs for `bloody.serve`.
+namespace bloody.serve
+
+test "Policy.authorize is default-deny and first-match-wins" {
+    verify.property(.{ name: "policy_auth", seed: 1001u64, trials: 150u64 }) { mut t =>
+        let empty = Policy {}
+        let p = Principal { id: "u1", roles: ["reader"] }
+        let req = Request { method: .POST, path: "/runs/r1" }
+        let empty_denies = !empty.authorize(p, req)
+
+        let first_allows = t.pick(2u64) == 1u64
+        let ordered = Policy {
+            rules: [
+                PolicyRule {
+                    method: .POST,
+                    path_pattern: "/runs/:id",
+                    allowed_roles: if first_allows { ["reader"] } else { ["admin"] },
+                },
+                PolicyRule {
+                    method: .POST,
+                    path_pattern: "/runs/:id",
+                    allowed_roles: if first_allows { ["admin"] } else { ["reader"] },
+                },
+            ],
+        }
+        let first_wins = ordered.authorize(p, req) == first_allows
+        empty_denies && first_wins
+    }
+}
+
+test "dispatch_policy never invokes on_run when auth is missing or policy denies" {
+    verify.property(.{ name: "dispatch_policy_guard", seed: 1002u64, trials: 100u64 }) { mut t =>
+        let tokens: Map<str, Principal> = Map.new()
+        tokens.insert("reader-tok", Principal { id: "alice", roles: ["reader"] })
+        let policy = Policy {
+            rules: [
+                PolicyRule { method: .POST, path_pattern: "/runs/:id", allowed_roles: ["admin"] },
+            ],
+        }
+        let has_token = t.pick(2u64) == 1u64
+        let headers: Vec<Header> = if has_token {
+            [Header { name: "Authorization", value: "Bearer reader-tok" }]
+        } else {
+            []
+        }
+        let req = Request { method: .POST, path: "/runs/r1", headers, body: "hi" }
+        let invoked = false
+        provide { bloody.Storage.Memory, Auth.Bearer(tokens) } {
+            let res = dispatch_policy(req, policy) { _p, _id, _body =>
+                invoked = true
+                .Ok("ran")
+            }
+            let expected_status = if has_token { 403u16 } else { 401u16 }
+            !invoked && res.status == expected_status
+        }
+    }
+}

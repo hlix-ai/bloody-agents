@@ -13,12 +13,20 @@ priv struct Order { a: At, b: At, log: u8, first: u8, second: u8, crashes: u8, t
 priv enum Act { OpenA, OpenB, WorkA, WorkB, SaveA, SaveB, CrashA, CrashB, CloseA, CloseB }
 
 @derive(Eq, Copy)
-priv enum Bug { None, NoLock, NoPlaceCheck }
+priv enum Bug { None, NoLock, NoPlaceCheck, NoRelease }
+
+@derive(Eq, Hash, Copy)
+priv enum OrderPred { Done, Held, Free }
+
+@derive(Eq, Hash, Copy)
+priv enum OrderLaw { OpenA, WorkA, SaveA, CloseA, OpenB, WorkB, SaveB, CloseB }
 
 @derive(Copy)
 priv struct Rules { bug: Bug }
 
-priv fn order_free(m: Rules, s: Order) -> bool { m.bug != .None || (s.a is .Out && s.b is .Out) }
+priv fn order_free(m: Rules, s: Order) -> bool {
+    m.bug is .NoLock || m.bug is .NoPlaceCheck || (s.a is .Out && s.b is .Out)
+}
 
 priv fn order_act(m: Rules, s: Order, a: Act) -> Option<Order> {
     let n = s
@@ -31,8 +39,8 @@ priv fn order_act(m: Rules, s: Order, a: Act) -> Option<Order> {
         .SaveB => if s.b is .Worked { seen } { let (next, at) = order_save(m, n, seen); n = next; n.b = at } else { return .None },
         .CrashA => if s.crashes < 2 && !(s.a is .Out) { n.a = .Out; n.crashes += 1 } else { return .None },
         .CrashB => if s.crashes < 2 && !(s.b is .Out) { n.b = .Out; n.crashes += 1 } else { return .None },
-        .CloseA => if s.a is .Open { seen } && seen == 2 { n.a = .Out } else { return .None },
-        .CloseB => if s.b is .Open { seen } && seen == 2 { n.b = .Out } else { return .None },
+        .CloseA => if s.a is .Open { seen } && seen == 2 { if !(m.bug is .NoRelease) { n.a = .Out } } else { return .None },
+        .CloseB => if s.b is .Open { seen } && seen == 2 { if !(m.bug is .NoRelease) { n.b = .Out } } else { return .None },
     }
     .Some(n)
 }
@@ -67,10 +75,69 @@ impl verify.Model<Order, Act> for Rules {
     }
 }
 
+impl verify.Temporal<Order, Act, OrderPred, OrderLaw> for Rules {
+    fn holds(_m: Self, p: OrderPred, s: Order) -> bool {
+        match p {
+            .Done => s.log == 2 && s.a is .Out && s.b is .Out,
+            .Held => !(s.a is .Out) || !(s.b is .Out),
+            .Free => s.a is .Out && s.b is .Out,
+        }
+    }
+    fn law(_m: Self, a: Act) -> Option<OrderLaw> {
+        match a {
+            .OpenA => .Some(.OpenA),
+            .WorkA => .Some(.WorkA),
+            .SaveA => .Some(.SaveA),
+            .CloseA => .Some(.CloseA),
+            .OpenB => .Some(.OpenB),
+            .WorkB => .Some(.WorkB),
+            .SaveB => .Some(.SaveB),
+            .CloseB => .Some(.CloseB),
+            .CrashA => .None,
+            .CrashB => .None,
+        }
+    }
+    fn law_bit(_m: Self, k: OrderLaw) -> u8 {
+        match k {
+            .OpenA => 0u8,
+            .WorkA => 1u8,
+            .SaveA => 2u8,
+            .CloseA => 3u8,
+            .OpenB => 4u8,
+            .WorkB => 5u8,
+            .SaveB => 6u8,
+            .CloseB => 7u8,
+        }
+    }
+    fn properties(_m: Self, mut props: Vec<verify.Property<OrderPred>>, mut fair: Vec<verify.Fairness<OrderLaw>>) {
+        props.push(.Eventually { pred: .Done })
+        props.push(.LeadsTo { trigger: .Held, response: .Free })
+        fair.push(.Weak { law: .OpenA })
+        fair.push(.Weak { law: .WorkA })
+        fair.push(.Weak { law: .SaveA })
+        fair.push(.Weak { law: .CloseA })
+        fair.push(.Weak { law: .OpenB })
+        fair.push(.Weak { law: .WorkB })
+        fair.push(.Weak { law: .SaveB })
+        fair.push(.Weak { law: .CloseB })
+    }
+}
+
 priv fn order_explore(bug: Bug) -> verify.Proof<Act> { verify.spec<Rules, Order, Act>(Rules { bug }).try_explore(.{ name: "run", max_states: .Some(100_000) }).verdict }
+
+priv fn order_liveness(bug: Bug) -> verify.Proof<Act> {
+    let sp = verify.spec<Rules, Order, Act>(Rules { bug })
+    let explored = sp.try_explore(.{ name: "run_live", max_states: .Some(100_000) })
+    sp.try_liveness(explored.space, .{ name: "run_live" })
+}
 
 test "work is only done again after a crash, in every order" {
     let proof = order_explore(.None)
+    proof.assert_proved()
+}
+
+test "every run finishes and every lock is released under weak fairness" {
+    let proof = order_liveness(.None)
     proof.assert_proved()
 }
 
@@ -79,4 +146,8 @@ test "without the lock or the place check the proof fails" {
         verify.breaks("no lock", order_explore(.NoLock), .{}),
         verify.breaks("no place check", order_explore(.NoPlaceCheck), .{}),
     ])
+}
+
+test "without lock release the liveness proof fails" {
+    verify.breaks("no release", order_liveness(.NoRelease), .{}).assert_caught()
 }

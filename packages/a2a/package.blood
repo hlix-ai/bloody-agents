@@ -1,6 +1,7 @@
 /// Plain-value Agent-to-Agent (A2A) discovery, JSON-RPC 2.0 server and client.
 Package {
     name: "bloody.a2a"
+    version: "0.1.0"
     caps: []
     deps: [
         Dep { name: "bloody", caps: [] }

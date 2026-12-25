@@ -1,7 +1,11 @@
 /// Parameterized PostgreSQL and Cloudflare D1 storage plug-ins over a `SqlDriver` service.
 Package {
     name: "bloody.sql"
+    version: "0.1.0"
     caps: []
     deps: [Dep { name: "bloody", caps: [] }]
-    test_deps: [Dep { name: "bloody.testkit", caps: [] }]
+    test_deps: [
+        Dep { name: "bloody.testkit", caps: [] }
+        Dep { name: "verify", source: .Blood, caps: [] }
+    ]
 }

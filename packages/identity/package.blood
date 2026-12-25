@@ -1,9 +1,11 @@
 /// Cryptographic agent identity claims, SHA-256 / HMAC-SHA256 helpers and `bloody.serve.Auth` integration.
 Package {
     name: "bloody.identity"
+    version: "0.1.0"
     caps: []
     deps: [
         Dep { name: "bloody", caps: [] }
         Dep { name: "bloody.serve", caps: [] }
     ]
+    test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]
 }

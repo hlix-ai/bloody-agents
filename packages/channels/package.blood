@@ -1,6 +1,7 @@
 /// Plain-value Slack, Discord and Telegram webhook parsers and reply handlers.
 Package {
     name: "bloody.channels"
+    version: "0.1.0"
     caps: []
     deps: [
         Dep { name: "bloody", caps: [] }

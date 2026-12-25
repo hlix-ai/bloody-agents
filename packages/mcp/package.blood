@@ -1,6 +1,7 @@
 /// Plain-value Model Context Protocol (MCP) JSON-RPC 2.0 server, HTTP adapter and client.
 Package {
     name: "bloody.mcp"
+    version: "0.1.0"
     caps: []
     deps: [
         Dep { name: "bloody", caps: [] }

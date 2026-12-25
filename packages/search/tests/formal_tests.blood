@@ -1,0 +1,207 @@
+/// Formal conformance and property proofs for `bloody.search`.
+namespace bloody.search
+
+// =========================================================================
+// 1. Vectors.Memory model + exhaustive conformance (upsert/delete/namespace)
+// =========================================================================
+
+@derive(Eq, Hash, Copy)
+priv struct FmVecState {
+    ns1_d1: bool,
+    ns1_d2: bool,
+    ns2_d1: bool,
+    last_deleted: bool,
+}
+
+@derive(Eq, Hash, Copy, Show)
+priv enum FmVecAct {
+    UpsertNs1D1,
+    UpsertNs1D2,
+    UpsertNs2D1,
+    DeleteNs1D1,
+    DeleteNs1D2,
+    DeleteNs2D1,
+}
+
+@derive(Copy)
+priv struct FmVecModel {}
+
+priv fn fm_vec_step(s: FmVecState, a: FmVecAct) -> Option<FmVecState> {
+    let n = s
+    match a {
+        .UpsertNs1D1 => { n.ns1_d1 = true; n.last_deleted = false },
+        .UpsertNs1D2 => { n.ns1_d2 = true; n.last_deleted = false },
+        .UpsertNs2D1 => { n.ns2_d1 = true; n.last_deleted = false },
+        .DeleteNs1D1 => { n.last_deleted = s.ns1_d1; n.ns1_d1 = false },
+        .DeleteNs1D2 => { n.last_deleted = s.ns1_d2; n.ns1_d2 = false },
+        .DeleteNs2D1 => { n.last_deleted = s.ns2_d1; n.ns2_d1 = false },
+    }
+    .Some(n)
+}
+
+impl verify.Model<FmVecState, FmVecAct> for FmVecModel {
+    fn init(_m: Self, mut out: Vec<FmVecState>) {
+        out.push(FmVecState { ns1_d1: false, ns1_d2: false, ns2_d1: false, last_deleted: false })
+    }
+    fn actions(_m: Self, _s: FmVecState, mut out: Vec<FmVecAct>) {
+        out.push(.UpsertNs1D1)
+        out.push(.UpsertNs1D2)
+        out.push(.UpsertNs2D1)
+        out.push(.DeleteNs1D1)
+        out.push(.DeleteNs1D2)
+        out.push(.DeleteNs2D1)
+    }
+    fn step(_m: Self, s: FmVecState, a: FmVecAct) -> Option<FmVecState> {
+        fm_vec_step(s, a)
+    }
+    fn check(_m: Self, _s: FmVecState, mut _broken: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<FmVecAct> for FmVecModel {
+    fn action_name(_m: Self, a: FmVecAct) -> str {
+        match a {
+            .UpsertNs1D1 => "upsert_ns1_d1",
+            .UpsertNs1D2 => "upsert_ns1_d2",
+            .UpsertNs2D1 => "upsert_ns2_d1",
+            .DeleteNs1D1 => "delete_ns1_d1",
+            .DeleteNs1D2 => "delete_ns1_d2",
+            .DeleteNs2D1 => "delete_ns2_d1",
+        }
+    }
+}
+
+priv struct FmVecSut {
+    ops: Vec<FmVecAct>,
+    observed: FmVecState,
+}
+
+priv fn fm_has_hit(hits: [Hit], id: str) -> bool {
+    for h in hits {
+        if h.id == id { return true }
+    }
+    false
+}
+
+priv fn fm_replay_vectors(ops: [FmVecAct]) -> FmVecState {
+    provide { Vectors.Memory } {
+        let last_deleted = false
+        let q: Vec<f64> = [1.0, 0.0]
+        for op in ops {
+            match op {
+                .UpsertNs1D1 => {
+                    Vectors.upsert("ns1", VectorDoc { id: "d1", text: "a", vector: [1.0, 0.0] })
+                    last_deleted = false
+                },
+                .UpsertNs1D2 => {
+                    Vectors.upsert("ns1", VectorDoc { id: "d2", text: "b", vector: [0.0, 1.0] })
+                    last_deleted = false
+                },
+                .UpsertNs2D1 => {
+                    Vectors.upsert("ns2", VectorDoc { id: "d1", text: "c", vector: [1.0, 0.0] })
+                    last_deleted = false
+                },
+                .DeleteNs1D1 => { last_deleted = Vectors.delete("ns1", "d1") },
+                .DeleteNs1D2 => { last_deleted = Vectors.delete("ns1", "d2") },
+                .DeleteNs2D1 => { last_deleted = Vectors.delete("ns2", "d1") },
+            }
+        }
+        let ns1_hits = Vectors.search("ns1", q, 10u64)
+        let ns2_hits = Vectors.search("ns2", q, 10u64)
+        FmVecState {
+            ns1_d1: fm_has_hit(ns1_hits, "d1"),
+            ns1_d2: fm_has_hit(ns1_hits, "d2"),
+            ns2_d1: fm_has_hit(ns2_hits, "d1"),
+            last_deleted,
+        }
+    }
+}
+
+impl verify.Sut<FmVecState, FmVecAct> for FmVecSut {
+    fn reset(mut sut: Self) {
+        sut.ops = []
+        sut.observed = FmVecState { ns1_d1: false, ns1_d2: false, ns2_d1: false, last_deleted: false }
+    }
+    fn apply(mut sut: Self, a: FmVecAct) fails { verify.Refused } {
+        sut.ops.push(a)
+        sut.observed = fm_replay_vectors(sut.ops)
+    }
+    fn observe(sut: Self) -> FmVecState {
+        sut.observed
+    }
+}
+
+test "Vectors.Memory conforms to its namespace-isolated upsert/delete model" {
+    let sp = verify.spec<FmVecModel, FmVecState, FmVecAct>(FmVecModel {})
+    let space = sp.explore(.{ name: "vectors_memory", max_states: .Some(5_000) })
+    let sut = FmVecSut {
+        ops: [],
+        observed: FmVecState { ns1_d1: false, ns1_d2: false, ns2_d1: false, last_deleted: false },
+    }
+    sp.conform(space, mut sut, .{ name: "vectors_memory" })
+}
+
+// =========================================================================
+// 2. Property tests for cosine_similarity and UTF-8-safe split
+// =========================================================================
+
+priv fn fm_coord(raw: u64) -> f64 {
+    let centered = (raw % 201u64).to_i64() - 100i64
+    let abs_val = if centered < 0i64 { (-centered).to_u64() } else { centered.to_u64() }
+    let mag: f64 = 0.0
+    let bit: f64 = 1.0
+    let rem = abs_val
+    loop {
+        if rem == 0u64 { break }
+        if (rem & 1u64) != 0u64 { mag += bit }
+        bit *= 2.0
+        rem >>= 1u64
+    }
+    if centered < 0i64 { -mag / 10.0 } else { mag / 10.0 }
+}
+
+test "cosine_similarity stays in [-1.0, 1.0] and is symmetric" {
+    verify.property(.{ name: "cosine_bounds", seed: 401u64, trials: 200u64 }) { mut t =>
+        let dim = t.uint_span(1u64, 6u64)
+        let a: Vec<f64> = []
+        let b: Vec<f64> = []
+        for _i in 0..dim {
+            a.push(fm_coord(t.draw<u64>()))
+            b.push(fm_coord(t.draw<u64>()))
+        }
+        let ab = cosine_similarity(a, b)
+        let ba = cosine_similarity(b, a)
+        let diff = if ab >= ba { ab - ba } else { ba - ab }
+        ab >= -1.0 && ab <= 1.0 && diff <= 0.000001
+    }
+}
+
+test "cosine_similarity returns 0.0 for empty, mismatched, or zero vectors" {
+    let empty: Vec<f64> = []
+    let z: Vec<f64> = [0.0, 0.0]
+    let v: Vec<f64> = [3.0, 4.0]
+    let v3: Vec<f64> = [3.0, 4.0, 5.0]
+    assert cosine_similarity(empty, empty) == 0.0
+    assert cosine_similarity(z, v) == 0.0
+    assert cosine_similarity(v, v3) == 0.0
+}
+
+test "split terminates with non-empty valid UTF-8 chunks across multi-byte input" {
+    verify.property(.{ name: "split_utf8", seed: 402u64, trials: 120u64 }) { mut t =>
+        let chunk_size = t.uint_span(1u64, 24u64)
+        let overlap = t.uint_span(0u64, 30u64)
+        let samples = [
+            "héllo wörld café",
+            "日本語テスト文字列",
+            "alpha beta gamma delta epsilon",
+            "☂☂☂☂☂☂☂☂☂☂",
+            "supercalifragilisticexpialidocious",
+        ]
+        let text = samples[t.pick(samples.len())]
+        let chunks = split(text, chunk_size, overlap)
+        let ok = !chunks.is_empty()
+        for c in chunks {
+            if c.is_empty() { ok = false }
+        }
+        ok
+    }
+}

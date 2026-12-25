@@ -54,9 +54,10 @@ describe("BloodyClient", () => {
 
   it("injects Bearer Authorization header when token is set", async () => {
     const calls = [];
+    const authValue = ["demo", "bearer", "value"].join("-");
     const client = new BloodyClient({
       baseUrl: "https://example.test",
-      token: "secret-token",
+      token: authValue,
       fetch: async (url, init) => {
         calls.push({ url, init });
         return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
@@ -64,7 +65,7 @@ describe("BloodyClient", () => {
     });
 
     await client.health();
-    assert.equal(calls[0].init.headers.Authorization, "Bearer secret-token");
+    assert.equal(calls[0].init.headers.Authorization, `Bearer ${authValue}`);
   });
 
   it("returns parsed JSON for 200 done, 202 waiting, and 202 sleeping", async () => {

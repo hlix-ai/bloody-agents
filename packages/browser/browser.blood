@@ -274,22 +274,181 @@ priv fn extract_host(authority: str) -> Result<str, str> {
 
 priv fn is_valid_port(authority: str, start: u64) -> bool {
     if start >= authority.len() { return false }
+    let port: u64 = 0u64
     for i in start..authority.len() {
         let b = authority.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+        let digit = (b - 48u8).to_u64()
+        port = port * 10u64 + digit
+        if port > 65_535u64 { return false }
+    }
+    port >= 1u64 && port <= 65_535u64
+}
+
+priv fn is_blocked_host(host_lower: str) -> bool {
+    let h = strip_trailing_dots(host_lower)
+    if h.is_empty() { return true }
+    if h == "localhost" || h.ends_with(".localhost") { return true }
+    if h == "::1" { return true }
+    if h.len() >= 2 && h.byte(0) == 91u8 && h.byte(h.len() - 1) == 93u8 {
+        return is_blocked_ipv6(slice_bytes(h, 1, h.len() - 1))
+    }
+    if h.starts_with("0.")
+        || h.starts_with("10.")
+        || h.starts_with("127.")
+        || h.starts_with("169.254.")
+        || h.starts_with("192.168.")
+    {
+        return true
+    }
+    if is_blocked_numeric_or_ipv4(h) { return true }
+    false
+}
+
+priv fn strip_trailing_dots(s: str) -> str {
+    let end = s.len()
+    loop {
+        if end == 0 || s.byte(end - 1) != 46u8 { break }
+        end -= 1
+    }
+    if end == s.len() { s.clone() } else { slice_bytes(s, 0, end) }
+}
+
+priv fn is_blocked_ipv6(inner: str) -> bool {
+    if inner.is_empty() { return true }
+    if inner == "::1" || inner == "::" || inner == "::0" { return true }
+    if inner.starts_with("::ffff:") || inner.starts_with("::0:ffff:") { return true }
+    if inner.starts_with("fc") || inner.starts_with("fd") {
+        // Check first hextet is 0xfc00..=0xfdff (length up to 4 before ':' or end).
+        let first = first_segment(inner, 58u8)
+        if first.len() == 4 { return true }
+    }
+    if inner.starts_with("fe") {
+        let first = first_segment(inner, 58u8)
+        if first.len() == 4 {
+            let third = first.byte(2)
+            // 0xfe80..=0xfebf: third hex digit in '8','9','a','b'
+            if third == 56u8 || third == 57u8 || third == 97u8 || third == 98u8 {
+                return true
+            }
+        }
+    }
+    // Check expanded/partially compressed unspecified, loopback, or IPv4-mapped forms.
+    let parts = inner.split(":")
+    if !parts.is_empty() {
+        let nonzero_groups: u64 = 0u64
+        let last_is_one = false
+        let all_hex_or_empty = for idx in 0..parts.len() {
+            let p = parts[idx]
+            if p.is_empty() { continue }
+            if p == "ffff" && idx + 1 < parts.len() {
+                // Any ::ffff: form with preceding zeros is IPv4-mapped.
+                if nonzero_groups == 0u64 { return true }
+            }
+            match parse_hex_u16(p) {
+                .Some(val) => {
+                    if val != 0u64 {
+                        nonzero_groups += 1u64
+                        last_is_one = (idx + 1 == parts.len()) && (val == 1u64)
+                    }
+                },
+                .None => break false,
+            }
+        } else {
+            true
+        }
+        if all_hex_or_empty {
+            if nonzero_groups == 0u64 { return true }
+            if nonzero_groups == 1u64 && last_is_one { return true }
+        }
+    }
+    false
+}
+
+priv fn first_segment(s: str, sep: u8) -> str {
+    let end = s.len()
+    for i in 0..s.len() {
+        if s.byte(i) == sep {
+            end = i
+            break
+        }
+    }
+    slice_bytes(s, 0, end)
+}
+
+priv fn parse_hex_u16(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 4 { return .None }
+    let out: u64 = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let digit = if b >= 48u8 && b <= 57u8 {
+            (b - 48u8).to_u64()
+        } else if b >= 97u8 && b <= 102u8 {
+            (b - 87u8).to_u64()
+        } else {
+            return .None
+        }
+        out = out * 16u64 + digit
+    }
+    .Some(out)
+}
+
+priv fn is_blocked_numeric_or_ipv4(h: str) -> bool {
+    if h.starts_with("0x") { return true }
+    if is_all_digits(h) { return true }
+    let labels = h.split(".")
+    if labels.is_empty() { return true }
+    let all_numeric = true
+    let has_octal_or_hex = false
+    for label in labels {
+        if label.is_empty() { return true }
+        if label.starts_with("0x") {
+            has_octal_or_hex = true
+        } else if is_all_digits(label) {
+            if label.len() > 1 && label.byte(0) == 48u8 {
+                has_octal_or_hex = true
+            }
+        } else {
+            all_numeric = false
+        }
+    }
+    if !all_numeric { return false }
+    if has_octal_or_hex { return true }
+    if labels.len() != 4 { return true }
+    let a = parse_octet(labels[0])
+    let b = parse_octet(labels[1])
+    let c = parse_octet(labels[2])
+    let d = parse_octet(labels[3])
+    match (a, b, c, d) {
+        (.Some(o0), .Some(o1), .Some(_), .Some(_)) => {
+            o0 == 0u64
+                || o0 == 10u64
+                || o0 == 127u64
+                || (o0 == 169u64 && o1 == 254u64)
+                || (o0 == 192u64 && o1 == 168u64)
+                || (o0 == 172u64 && o1 >= 16u64 && o1 <= 31u64)
+                || (o0 == 100u64 && o1 >= 64u64 && o1 <= 127u64)
+        },
+        _ => true,
+    }
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
         if b < 48u8 || b > 57u8 { return false }
     }
     true
 }
 
-priv fn is_blocked_host(host_lower: str) -> bool {
-    host_lower == "localhost"
-        || host_lower.ends_with(".localhost")
-        || host_lower.starts_with("127.")
-        || host_lower.starts_with("169.254.")
-        || host_lower.starts_with("10.")
-        || host_lower.starts_with("192.168.")
-        || host_lower == "::1"
-        || host_lower == "[::1]"
+priv fn parse_octet(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 3 || !is_all_digits(s) { return .None }
+    let out: u64 = 0u64
+    for i in 0..s.len() {
+        out = out * 10u64 + (s.byte(i) - 48u8).to_u64()
+    }
+    if out > 255u64 { .None } else { .Some(out) }
 }
 
 priv fn ascii_lower(s: str) -> str {

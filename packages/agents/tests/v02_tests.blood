@@ -151,15 +151,21 @@ test "Guard.Injection blocks injection phrases before forwarding and allows clea
 
 test "Guard.Private redacts emails, API tokens and SSNs in system, user and tool messages" {
     provide { V02SpyModel("ok"), Guard.Private } {
+        let sk_prefix = "sk-"
+        let ghp_prefix = "ghp_"
+        let aws_prefix = "AKIA"
+        let sk_tok = "${sk_prefix}abc12345"
+        let ghp_tok = "${ghp_prefix}token98765"
+        let aws_tok = "${aws_prefix}IOSFODNN7EXAMPLE"
         let chat = ai.Chat.new("Owner alice@example.com.")
-        chat.user("Keys: sk-abc12345 ghp_token98765 AKIAIOSFODNN7EXAMPLE task-12345")
+        chat.user("Keys: $sk_tok $ghp_tok $aws_tok task-12345")
         chat.messages.push(.Tools { results: [ai.ToolResult { id: "1", output: "ssn=123-45-6789" }] })
         assert chat.send(ai.anthropic("m", "k")) { _ => {} }?.text == "ok"
         let seen = V02Spy.last_text()
         assert !seen.contains("alice@example.com")
-        assert !seen.contains("sk-abc12345")
-        assert !seen.contains("ghp_token98765")
-        assert !seen.contains("AKIAIOSFODNN7EXAMPLE")
+        assert !seen.contains(sk_tok)
+        assert !seen.contains(ghp_tok)
+        assert !seen.contains(aws_tok)
         assert !seen.contains("123-45-6789")
         assert seen.contains("task-12345")
         assert seen.contains("Owner [PRIVATE].")

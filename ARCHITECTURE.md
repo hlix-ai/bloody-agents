@@ -220,20 +220,27 @@ Any custom storage must pass `bloody.testkit.storage()`. `bloody.sql` uses param
 
 `bloody.sandbox` defines a `Sandbox` service (`Sandbox.DenyAll`, `Sandbox.Memory`) and path-jailed filesystem helpers (`resolve_scoped`, `read_scoped`, `write_scoped`, `list_scoped`) that reject traversal outside the configured workspace root.
 
-### Concurrency and crash order model
+### Formal verification and property testing (`pkg/verify`)
 
-`packages/core/tests/order_tests.blood` models two concurrent requests, two steps, and up to two crashes across all interleavings using Blood's `verify` package. It proves:
+The test suite uses Blood's native `verify` package across core, storage, agents, search, serving, browser, sandbox, computer, and identity packages:
 
-- No entry is written twice.
-- No step is skipped.
-- Step work repeats only after a crash.
+- **Proved (`.Proved` verdicts):**
+  - `packages/core/tests/order_tests.blood` — exhaustive safety (`saved-twice`, `skipped`, `done-again-without-a-crash`) and temporal liveness (`Eventually { Done }`, `LeadsTo { Held, Free }` under weak fairness) for two concurrent requests, two steps, and up to two crashes, plus mutation checks for `NoLock`, `NoPlaceCheck`, and `NoRelease`.
+  - `packages/core/tests/formal_tests.blood` — `Spec.conform` for `Storage.Memory` and the `run`/`wait_for`/`answer`/`sleep_until_at`/`fork` lifecycle, plus `Spec.linearizable` over a concurrent `PoolTasks` history on `Storage.Memory` (and rejection of a non-linearizable double-open history).
+  - `packages/sql/tests/formal_tests.blood` — `Spec.conform` for `PostgresStorage` and `D1Storage` over `InMemorySqlDriver`.
+  - `packages/agents/tests/formal_tests.blood` — `Spec.conform` for `Budget` (monotonic usage and hard stop at `max_tokens`).
+  - `packages/search/tests/formal_tests.blood` — `Spec.conform` for `Vectors.Memory` (namespace-isolated upsert and delete).
+- **Exhaustively checked & tested:**
+  - `packages/file/tests/formal_tests.blood` — BFS edge-by-edge check of `bloody.file.Files` on `std.sys.MemFs` against the explored `Storage` state space (including hostile path-like IDs).
+  - `packages/core/tests/formal_tests.blood` — `verify.simulate_with` + `ReachTracker` fault-injection tests (`DieAfter`, `wait_for`/`answer`, `sleep_until_at`, `fork`) and `verify.property` tests for `Schedule`, `Run.step_with`, and `WorkflowSpec.validate`.
+  - `verify.property` security and invariant tests in `packages/agents`, `packages/search`, `packages/browser`, `packages/sandbox`, `packages/computer`, `packages/identity`, and `packages/serve`.
 
-The test suite also verifies that removing either the lock or the sequence-number check causes the proof to fail.
+`scripts/verify.sh` runs both `blood test` and `blood test --guard` (runtime bounds, overflow, and contract checks).
 
 ### Limitations
 
-- The `verify` proof checks the state-machine model, not every line of implementation code.
-- `requires` and `ensures` contracts are checked dynamically at runtime.
+- Model proofs cover their modeled state spaces and recorded concurrent histories; `verify.property`, `verify.simulate_with`, and `DieAfter` runs test sampled cases rather than proving every possible input.
+- `requires` and `ensures` contracts are checked dynamically at runtime under `--guard` / debug builds.
 - Static checks verify types, lints, contracts, and tests, not product intent.
 - Blood is pre-alpha; untrusted generated code should run inside an OS or container sandbox.
 - Cloudflare Workers cannot invoke the Blood compiler directly, so `bloody.verified` runs natively or via a remote build service.
