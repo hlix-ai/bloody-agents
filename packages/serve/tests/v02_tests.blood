@@ -1,0 +1,178 @@
+namespace bloody.serve
+
+priv fn sample_tokens() -> Map<str, Principal> {
+    let tokens: Map<str, Principal> = Map.new()
+    tokens.insert("tok-admin", Principal { id: "alice", roles: ["admin", "ops"] })
+    tokens.insert("tok-reader", Principal { id: "bob", roles: ["reader"] })
+    tokens
+}
+
+priv layer ForbiddenAuth: Auth {
+    fn verify(_req: Request) -> Principal fails { AuthError } {
+        fail AuthError.Forbidden { why: "account suspended" }
+    }
+}
+
+test "Auth.AllowAll authenticates requests as the configured id and health stays public" {
+    provide { bloody.Storage.Memory, Auth.AllowAll("local-user") } {
+        let health = dispatch_authed(Request { method: .GET, path: "/health" }, .Some("admin")) { _p, _id, _body => .Ok("") }
+        assert health.status == 200
+        assert health.body == r#"{"status":"ok"}"#
+
+        let allowed = dispatch_authed(Request { method: .POST, path: "/runs/a1", body: "hi" }, .None) { principal, _id, body =>
+            .Ok("${principal.id}:$body")
+        }
+        assert allowed.status == 200
+        let reply = std.json.decode<RunReply>(allowed.body)?
+        assert reply == RunReply { id: "a1", status: "done", output: .Some("local-user:hi") }
+
+        let denied = dispatch_authed(Request { method: .POST, path: "/runs/a2" }, .Some("admin")) { _p, _id, _body => .Ok("") }
+        assert denied.status == 403
+    }
+}
+
+test "Auth.Bearer validates tokens, enforces roles and leaves health unauthenticated" {
+    provide { bloody.Storage.Memory, Auth.Bearer(sample_tokens()) } {
+        let health = dispatch_authed(Request { method: .GET, path: "/health" }, .Some("admin")) { _p, _id, _body => .Ok("") }
+        assert health.status == 200
+        assert health.body == r#"{"status":"ok"}"#
+
+        let missing = dispatch_authed(Request { method: .POST, path: "/runs/b1" }, .None) { _p, _id, _body => .Ok("") }
+        assert missing.status == 401
+
+        let wrong_scheme = dispatch_authed(Request {
+            method: .POST,
+            path: "/runs/b1",
+            headers: [Header { name: "Authorization", value: "Basic abc" }],
+        }, .None) { _p, _id, _body => .Ok("") }
+        assert wrong_scheme.status == 401
+
+        let empty_token = dispatch_authed(Request {
+            method: .POST,
+            path: "/runs/b1",
+            headers: [Header { name: "Authorization", value: "Bearer " }],
+        }, .None) { _p, _id, _body => .Ok("") }
+        assert empty_token.status == 401
+
+        let invalid = dispatch_authed(Request {
+            method: .POST,
+            path: "/runs/b1",
+            headers: [Header { name: "Authorization", value: "Bearer tok-unknown" }],
+        }, .None) { _p, _id, _body => .Ok("") }
+        assert invalid.status == 401
+
+        let missing_role = dispatch_authed(Request {
+            method: .POST,
+            path: "/runs/b1",
+            headers: [Header { name: "authorization", value: "bearer tok-reader" }],
+        }, .Some("admin")) { _p, _id, _body => .Ok("") }
+        assert missing_role.status == 403
+
+        let ok = dispatch_authed(Request {
+            method: .POST,
+            path: "/runs/b1",
+            headers: [Header { name: "Authorization", value: "Bearer tok-admin" }],
+            body: "go",
+        }, .Some("admin")) { principal, _id, body =>
+            .Ok("${principal.id}:$body")
+        }
+        assert ok.status == 200
+        let reply = std.json.decode<RunReply>(ok.body)?
+        assert reply == RunReply { id: "b1", status: "done", output: .Some("alice:go") }
+
+        let unknown_route = dispatch_authed(Request {
+            method: .GET,
+            path: "/unknown",
+            headers: [Header { name: "Authorization", value: "Bearer tok-admin" }],
+        }, .None) { _p, _id, _body => .Ok("") }
+        assert unknown_route.status == 404
+    }
+}
+
+test "dispatch_authed maps AuthError.Forbidden to 403" {
+    provide { bloody.Storage.Memory, ForbiddenAuth } {
+        let resp = dispatch_authed(Request { method: .POST, path: "/runs/f1" }, .None) { _p, _id, _body => .Ok("") }
+        assert resp.status == 403
+    }
+}
+
+test "sleeping error maps to 202 in dispatch and sleeping SSE event in dispatch_stream" {
+    provide { bloody.Storage.Memory } {
+        let resp = dispatch(Request { method: .POST, path: "/runs/slp1" }) { _id, _body =>
+            .Err(bloody.Error.Sleeping { name: "cooldown", until_ms: 987654u64 })
+        }
+        assert resp.status == 202
+        let reply = std.json.decode<RunReply>(resp.body)?
+        assert reply == RunReply {
+            id: "slp1",
+            status: "sleeping",
+            step: .Some("cooldown"),
+            wake_at_ms: .Some(987654u64),
+        }
+
+        let streamed = dispatch_stream(Request { method: .POST, path: "/runs/slp2/stream" }) { _id, _body, mut events =>
+            events.push(sse_chunk("pausing"))
+            .Err(bloody.Error.Sleeping { name: "cooldown", until_ms: 987654u64 })
+        }
+        assert streamed.status == 200
+        let expected_event = sse_json("sleeping", RunReply {
+            id: "slp2",
+            status: "sleeping",
+            step: .Some("cooldown"),
+            wake_at_ms: .Some(987654u64),
+        }).encode()
+        assert streamed.body == "event: delta\ndata: pausing\n\n$expected_event"
+    }
+}
+
+test "GET /runs/:id/watch streams log records from query param or Last-Event-ID" {
+    provide { bloody.Storage.Memory } {
+        let out = bloody.run<str>("w1") { r =>
+            let a = r.step<str>("s1") { "one" }?
+            let b = r.step<str>("s2") { "two" }?
+            "$a:$b"
+        }?
+        assert out == "one:two"
+
+        let want_0 = SseEvent {
+            id: "0",
+            event: "step",
+            data: std.json.encode(bloody.LogRecord { index: 0, step: "s1", output: std.json.encode("one") }),
+        }.encode()
+        let want_1 = SseEvent {
+            id: "1",
+            event: "step",
+            data: std.json.encode(bloody.LogRecord { index: 1, step: "s2", output: std.json.encode("two") }),
+        }.encode()
+
+        let from_zero = dispatch(Request { method: .GET, path: "/runs/w1/watch?from=0" }) { _id, _body => .Ok("") }
+        assert from_zero.status == 200
+        assert from_zero.headers == [
+            Header { name: "content-type", value: "text/event-stream" },
+            Header { name: "cache-control", value: "no-cache" },
+        ]
+        assert from_zero.body == "$want_0$want_1"
+
+        let from_one = dispatch(Request { method: .GET, path: "/runs/w1/watch?from=1" }) { _id, _body => .Ok("") }
+        assert from_one.status == 200
+        assert from_one.body == want_1
+
+        let from_header = dispatch(Request {
+            method: .GET,
+            path: "/runs/w1/watch",
+            headers: [Header { name: "Last-Event-ID", value: "1" }],
+        }) { _id, _body => .Ok("") }
+        assert from_header.status == 200
+        assert from_header.body == want_1
+
+        let bad_query = dispatch(Request { method: .GET, path: "/runs/w1/watch?from=abc" }) { _id, _body => .Ok("") }
+        assert bad_query.status == 400
+
+        let bad_header = dispatch(Request {
+            method: .GET,
+            path: "/runs/w1/watch",
+            headers: [Header { name: "Last-Event-ID", value: "nope" }],
+        }) { _id, _body => .Ok("") }
+        assert bad_header.status == 400
+    }
+}

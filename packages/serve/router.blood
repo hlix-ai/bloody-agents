@@ -8,6 +8,7 @@ pub struct RunReply {
     pub output: Option<str> = .None,
     pub step: Option<str> = .None,
     pub ask: Option<str> = .None,
+    pub wake_at_ms: Option<u64> = .None,
 }
 
 @derive(Eq, Show, std.Json)
@@ -26,12 +27,16 @@ pub fn answer_raw(id: str, step: str, json_value: str) -> bool needs { bloody.St
     bloody.answer<std.json.Value>(id, step, val)?
 }
 
-/// Routes `GET /health`, `POST /runs/:id` and `POST /runs/:id/answer`.
+/// Routes `GET /health`, `GET /runs/:id/watch`, `POST /runs/:id` and `POST /runs/:id/answer`.
 /// `on_run` returns `Result<str, bloody.Error>` because Blood closure types cannot name concrete `fails` sets.
 pub fn dispatch(req: Request, on_run: (str, str) -> Result<str, bloody.Error>) -> Response needs { bloody.Storage } {
     if req.method == .GET {
         if match_path("/health", req.path) is .Some(_) {
             return Response.json(200, HealthReply { status: "ok" })
+        }
+        if match_path("/runs/:id/watch", req.path) is .Some(params) {
+            let id = params.get_cloned("id") ?? ""
+            return handle_watch(id, req)
         }
     }
     if req.method == .POST {
@@ -67,6 +72,9 @@ pub fn dispatch_stream(req: Request, on_stream: (str, str, mut Vec<SseEvent>) ->
         .Err(bloody.Error.Waiting { name, ask }) => {
             events.push(sse_json("waiting", RunReply { id: id.clone(), status: "waiting", step: .Some(name.clone()), ask: .Some(ask.clone()) }))
         },
+        .Err(bloody.Error.Sleeping { name, until_ms }) => {
+            events.push(sse_json("sleeping", RunReply { id: id.clone(), status: "sleeping", step: .Some(name.clone()), wake_at_ms: .Some(until_ms) }))
+        },
         .Err(err) => {
             events.push(sse_json("error", ErrorBody { error: "$err" }))
         },
@@ -78,6 +86,7 @@ priv fn run_response(id: str, outcome: Result<str, bloody.Error>) -> Response {
     match outcome {
         .Ok(output) => Response.json(200, RunReply { id: id.clone(), status: "done", output: .Some(output.clone()) }),
         .Err(bloody.Error.Waiting { name, ask }) => Response.json(202, RunReply { id: id.clone(), status: "waiting", step: .Some(name.clone()), ask: .Some(ask.clone()) }),
+        .Err(bloody.Error.Sleeping { name, until_ms }) => Response.json(202, RunReply { id: id.clone(), status: "sleeping", step: .Some(name.clone()), wake_at_ms: .Some(until_ms) }),
         .Err(bloody.Error.Storage { error: bloody.Storage.Error.Busy }) => Response.error(409, "run is busy"),
         .Err(bloody.Error.Storage { error: bloody.Storage.Error.Conflict }) => Response.error(409, "run conflict"),
         .Err(err) => Response.error(500, "$err"),
@@ -105,4 +114,66 @@ priv fn handle_answer(id: str, body: str) -> Response needs { bloody.Storage } {
         .Err(bloody.Error.Storage { error: bloody.Storage.Error.Conflict }) => Response.error(409, "run conflict"),
         .Err(err) => Response.error(500, "$err"),
     }
+}
+
+priv fn handle_watch(id: str, req: Request) -> Response needs { bloody.Storage } {
+    let from = match watch_offset(req) {
+        .Ok(n) => n,
+        .Err(why) => return Response.error(400, why),
+    }
+    let outcome: Result<Vec<bloody.LogRecord>, bloody.Error> = try {
+        bloody.watch(id, from)?
+    }
+    match outcome {
+        .Ok(records) => {
+            let events: Vec<SseEvent> = []
+            for rec in records {
+                events.push(SseEvent { id: "${rec.index}", event: "step", data: std.json.encode(rec) })
+            }
+            Response.sse(events)
+        },
+        .Err(bloody.Error.Storage { error: bloody.Storage.Error.Busy }) => Response.error(409, "run is busy"),
+        .Err(bloody.Error.Storage { error: bloody.Storage.Error.Conflict }) => Response.error(409, "run conflict"),
+        .Err(err) => Response.error(500, "$err"),
+    }
+}
+
+priv fn watch_offset(req: Request) -> Result<u64, str> {
+    if query_param(req.path, "from") is .Some(raw) {
+        return parse_u64(raw)
+    }
+    if req.header("last-event-id") is .Some(raw) {
+        return parse_u64(raw)
+    }
+    .Ok(0u64)
+}
+
+priv fn query_param(path: str, name: str) -> Option<str> {
+    let parts = path.split("?")
+    if parts.len() < 2 { return .None }
+    let query = parts[1].clone()
+    let prefix = "$name="
+    for pair in query.split("&") {
+        if pair.starts_with(prefix) {
+            return .Some(slice_from(pair, prefix.len()))
+        }
+    }
+    .None
+}
+
+priv fn parse_u64(raw: str) -> Result<u64, str> {
+    if raw.is_empty() { return .Err("offset must be a non-negative integer") }
+    let acc: u64 = 0u64
+    for byte in std.bytes.of_str(raw) {
+        let b = byte.to_u64()
+        if b < 48u64 || b > 57u64 {
+            return .Err("offset must be a non-negative integer")
+        }
+        let digit = b - 48u64
+        if acc > 1_844_674_407_370_955_161u64 || (acc == 1_844_674_407_370_955_161u64 && digit > 5u64) {
+            return .Err("offset out of range")
+        }
+        acc = acc * 10u64 + digit
+    }
+    .Ok(acc)
 }
