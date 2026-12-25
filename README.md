@@ -1,3 +1,9 @@
+<!-- hlix-site-header -->
+<p align="left">
+  <a href="https://agents.hlix.ai"><img src="site/assets/agents-logo.svg" alt="bloody-agents" height="48" /></a>
+</p>
+
+[![Website](https://img.shields.io/badge/docs-agents.hlix.ai-E40017?style=flat-square)](https://agents.hlix.ai) [![Built by hlix.ai](https://img.shields.io/badge/by-hlix.ai-0B0B0C?style=flat-square)](https://hlix.ai)
 # bloody-agents
 
 Durable agents, workflows, and graphs for [Blood](https://github.com/anomalyco/blood). The same application code runs in a native Blood program and in Cloudflare Workers, Vercel, Netlify, and Deno edge runtimes.

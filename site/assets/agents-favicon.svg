@@ -1,0 +1,32 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="bloody-agents">
+  <defs>
+    <linearGradient id="ag_bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141418"/>
+      <stop offset="100%" stop-color="#09090B"/>
+    </linearGradient>
+    <linearGradient id="ag_grad" x1="32" y1="9" x2="32" y2="55" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E40017"/>
+      <stop offset="56%" stop-color="#FF7A00"/>
+      <stop offset="100%" stop-color="#FFCC00"/>
+    </linearGradient>
+    <linearGradient id="ag_stroke" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E40017" stop-opacity="0.45"/>
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#FFCC00" stop-opacity="0.35"/>
+    </linearGradient>
+  </defs>
+  
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14" fill="url(#ag_bg)" stroke="url(#ag_stroke)" stroke-width="1.5"/>
+  <path d="M32 9.5 C32 9.5 49.5 27.2 49.5 38.2 C49.5 47.9 41.7 54.5 32 54.5 C22.3 54.5 14.5 47.9 14.5 38.2 C14.5 27.2 32 9.5 32 9.5 Z" fill="url(#ag_grad)"/>
+  <!-- Durable replay graph triangle / loop carved in obsidian -->
+  <path d="M32 25.5 L23.5 41.5 L40.5 41.5 Z" stroke="#0B0B0C" stroke-width="3.4" stroke-linejoin="round" fill="none"/>
+  <!-- Three connected agent nodes -->
+  <circle cx="32" cy="25.5" r="4.2" fill="#0B0B0C"/>
+  <circle cx="23.5" cy="41.5" r="4.2" fill="#0B0B0C"/>
+  <circle cx="40.5" cy="41.5" r="4.2" fill="#0B0B0C"/>
+  <!-- Glowing inner cores echoing durable state checkpoints -->
+  <circle cx="32" cy="25.5" r="1.5" fill="#FF7A00"/>
+  <circle cx="23.5" cy="41.5" r="1.5" fill="#FFCC00"/>
+  <circle cx="40.5" cy="41.5" r="1.5" fill="#FFCC00"/>
+
+</svg>

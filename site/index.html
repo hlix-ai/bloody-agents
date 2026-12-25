@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>bloody-agents — Durable serverless agents for Blood | hlix.ai</title>
+  <meta name="description" content="Durable agents, workflows, and graphs written natively in Blood 0.0.23. Append-only run logs, human approvals, exhaustive tool enums, and Cloudflare Workers edge support." />
+  <meta property="og:title" content="bloody-agents — Durable serverless agents for Blood | hlix.ai" />
+  <meta property="og:description" content="Durable agents, workflows, and graphs written natively in Blood 0.0.23. Append-only run logs, human approvals, exhaustive tool enums, and Cloudflare Workers edge support." />
+  <meta property="og:url" content="https://agents.hlix.ai" />
+  <meta property="og:image" content="https://agents.hlix.ai/assets/hlix-og.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/svg+xml" href="./assets/agents-favicon.svg" />
+  <link rel="apple-touch-icon" href="./assets/hlix-apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="hero-glow" aria-hidden="true"></div>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand-group">
+        <a class="brand-tool-logo" href="#" title="bloody-agents">
+          <img src="./assets/agents-logo.svg" alt="bloody-agents" />
+        </a>
+        <a class="brand-by-hlix" href="https://hlix.ai" target="_blank" rel="noopener" title="Built by hlix.ai">
+          <span>by</span>
+          <img src="./assets/hlix-logo-wordmark-dark-bg.png" alt="hlix.ai" />
+        </a>
+      </div>
+      <nav class="nav-links" aria-label="hlix.ai open-source stack">
+        <a href="https://plasma.hlix.ai" class="">plasma</a>
+        <a href="https://agents.hlix.ai" class="active">agents</a>
+        <a href="https://checks.hlix.ai" class="">checks</a>
+        <a href="#docs">Docs</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn-ghost" href="https://github.com/hlix-ai/bloody-agents" target="_blank" rel="noopener"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/></svg> GitHub</a>
+        <a class="btn-primary" href="https://hlix.ai" target="_blank" rel="noopener">hlix.ai ↗</a>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-mark"><img src="./assets/agents-favicon.svg" alt="bloody-agents mark" /></div>
+        <div class="hero-badge"><span class="dot"></span> Blood 0.0.23+ · 83/100 (B) blood-scanner · MIT</div>
+        <h1><span class="grad-text">Durable agents</span> with manners enforced by the compiler.</h1>
+        <p class="hero-sub">
+          Append-only replay logs, zero-idle human approvals, exhaustive tool enums, explicit capabilities, and one codebase that runs natively or on Cloudflare Workers, Vercel, Netlify, and Deno.
+        </p>
+
+        <div class="install-wrap" data-install-tabs>
+          <div class="install-tabs">
+            <div class="install-tab-list">
+              <button class="install-tab active" data-cmd="blood pkg add github:hlix-ai/bloody-agents">blood pkg</button>
+              <button class="install-tab" data-cmd="git clone https://github.com/hlix-ai/bloody-agents.git && cd bloody-agents && blood test">git clone</button>
+            </div>
+            <span class="install-meta">Blood 0.0.23+ · No API key needed for tests</span>
+          </div>
+          <div class="install-cmd-row">
+            <div class="install-cmd"><span class="prompt">$</span><span data-install-cmd>blood pkg add github:hlix-ai/bloody-agents</span></div>
+            <button class="copy-btn" data-copy-install data-copy-text="blood pkg add github:hlix-ai/bloody-agents">Copy</button>
+          </div>
+        </div>
+
+        <div class="stat-strip">
+          <div class="stat-card">
+            <div class="stat-value grad-text">83/100 (B)</div>
+            <div class="stat-label">Verified blood-scanner grade</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value grad-text">3 Caps</div>
+            <div class="stat-label">Core: [.Clock, .Scheduler, .Stdio]</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value grad-text">0 Idle Threads</div>
+            <div class="stat-label">Crash-safe log replay &amp; approvals</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value grad-text">Native + Edge</div>
+            <div class="stat-label">Blood binary &amp; Workers JSPI Wasm</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="why">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker">Built for Production Reliability</div>
+            <h2 class="section-title">Why bloody-agents?</h2>
+            <p class="section-desc">
+              No Python shim bolted onto JavaScript. No YAML state machine standing in for a compiler. Capabilities, errors, linearity, and exhaustive matching come straight from Blood.
+            </p>
+          </div>
+        </div>
+
+        <div class="feature-grid">
+          <div class="feature-card">
+            <h3>Append-Only Replay Logs</h3>
+            <p>Every model call, tool result, signal, graph transition, and human answer is persisted before the next step runs. Call the same function again to resume cleanly.</p>
+          </div>
+          <div class="feature-card">
+            <h3>Explicit Capability Boundaries</h3>
+            <p>Core packages declare minimal capabilities (<code>[.Clock, .Scheduler, .Stdio]</code>) in <code>package.blood</code>. Every power a package touches is auditable before a prompt runs.</p>
+          </div>
+          <div class="feature-card">
+            <h3>Exhaustive Tool Enums</h3>
+            <p>Tools derive <code>std.Json</code> and <code>ai.Toolset</code>. An unhandled tool variant or workflow state is a compile error rather than a Friday-afternoon outage.</p>
+          </div>
+          <div class="feature-card">
+            <h3>Bounded Loops &amp; Budgets</h3>
+            <p>Built-in <code>max_steps</code>, <code>max_moves</code>, <code>Budget</code>, <code>Redact</code>, <code>Cached</code>, and <code>Fallback</code> middleware stop runaway agent loops on schedule.</p>
+          </div>
+          <div class="feature-card">
+            <h3>Verified Code Gate</h3>
+            <p><code>bloody.verified</code> isolates model-generated Blood code in a <code>caps: []</code> sandbox and returns <code>Verified</code> only after <code>check</code>, <code>lint</code>, and <code>test</code> pass.</p>
+          </div>
+          <div class="feature-card">
+            <h3>MCP, A2A &amp; OpenTelemetry</h3>
+            <p>Ships first-class modular packages for MCP JSON-RPC 2.0, Agent-to-Agent discovery, RAG vector search, PostgreSQL/D1 storage, and OTLP JSON spans.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="code">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker">Interactive Examples</div>
+            <h2 class="section-title">Write plain Blood. Get durable execution.</h2>
+          </div>
+        </div>
+
+        <div class="code-shell" data-code-shell>
+          <div class="code-header">
+            <div class="code-tabs">
+              <button class="code-tab active" data-tab="agent">Durable Agent</button>
+              <button class="code-tab" data-tab="approval">Human Approval</button>
+              <button class="code-tab" data-tab="retry">Retries &amp; Timeouts</button>
+              <button class="code-tab" data-tab="http">HTTP &amp; SSE Serve</button>
+            </div>
+            <button class="copy-btn" data-copy-code data-copy-text="">Copy</button>
+          </div>
+
+          <div class="code-pane active" data-pane="agent">
+<pre>@derive(std.Json, ai.Toolset)
+enum Tool {
+    /// Look up an order.
+    Order { id: u64 },
+    /// Issue a refund.
+    Refund { id: u64, cents: u64 },
+}
+
+let support = bloody.agents.Agent { name: "support", instructions: "You help customers." }
+let text = bloody.run&lt;str&gt;("chat-7") { r =&gt;
+    support.generate&lt;Tool&gt;(r, model, question) { move tool =&gt;
+        match tool {
+            .Order { id } =&gt; ai.Output { text: describe(id)? },
+            .Refund { id, cents } =&gt; {
+                if r.wait_for&lt;bool&gt;("refund-$id", "Pay back $cents cents?")? {
+                    refund(id, cents)?
+                } else {
+                    ai.Output { text: "refused", failed: true }
+                }
+            },
+        }
+    }?
+}?</pre>
+          </div>
+
+          <div class="code-pane" data-pane="approval">
+<pre>// First call stops with bloody.Error.Waiting { name, ask }.
+// After bloody.answer("refund-42", "approve", true), calling bloody.run again
+// replays "load" from the log and proceeds directly to "pay".
+let receipt = bloody.run&lt;Receipt&gt;("refund-42") { r =&gt;
+    let order = r.step&lt;Order&gt;("load") { load_order(42)? }?
+    if r.wait_for&lt;bool&gt;("approve", "Pay back ${order.cents} cents?")? {
+        r.step&lt;Receipt&gt;("pay") { pay(order, r.key("pay"))? }?
+    } else {
+        Receipt.refused()
+    }
+}?</pre>
+          </div>
+
+          <div class="code-pane" data-pane="retry">
+<pre>// Run.step_with saves only the first .Ok outcome across retries and timeouts.
+let data = r.step_with&lt;str, str&gt;("fetch", StepOptions { tries: 3, timeout_ms: 5000 }) {
+    fetch_remote()
+}?</pre>
+          </div>
+
+          <div class="code-pane" data-pane="http">
+<pre>// Plain-value HTTP routing without binding a socket (Waiting &amp; Sleeping return 202).
+// Use dispatch_stream for SSE, dispatch_authed for Bearer auth, dispatch_policy for RBAC.
+let resp = bloody.serve.dispatch(req) { id, body =&gt;
+    let out: Result&lt;str, bloody.Error&gt; = try {
+        bloody.run&lt;str&gt;(id) { r =&gt;
+            r.step&lt;str&gt;("echo") { body.clone() }?
+        }?
+    }
+    out
+}</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="packages">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker">Modular Package Suite</div>
+            <h2 class="section-title">Explicit Capabilities Per Package</h2>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Package</th>
+                <th>Capabilities</th>
+                <th>Purpose</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>bloody</code></td>
+                <td><span class="pill gold">.Clock .Scheduler .Stdio</span></td>
+                <td>Runs, steps, retries, timeouts, <code>sleep_until</code>, schedules, signals, child scopes, graphs, <code>Storage</code></td>
+              </tr>
+              <tr>
+                <td><code>bloody.agents</code></td>
+                <td><span class="pill">Type O (ai)</span></td>
+                <td>Durable tool loops, streaming, parallel tools, memory, middleware (<code>Redact</code>, <code>Budget</code>, <code>Cached</code>), evals</td>
+              </tr>
+              <tr>
+                <td><code>bloody.serve</code></td>
+                <td><span class="pill gold">.Clock .Scheduler .Stdio</span></td>
+                <td>Plain-value HTTP routing, SSE streaming (<code>dispatch_stream</code>), Bearer auth, and RBAC policy dispatch</td>
+              </tr>
+              <tr>
+                <td><code>bloody.sql</code> / <code>bloody.file</code></td>
+                <td><span class="pill">SQL / .Fs</span></td>
+                <td>Parameterized PostgreSQL, Cloudflare D1, and file-backed durable <code>Storage</code> plug-ins</td>
+              </tr>
+              <tr>
+                <td><code>bloody.verified</code></td>
+                <td><span class="pill">.Clock .Env .Fs .Process .Random</span></td>
+                <td>Sandbox verification gate certifying generated Blood code with <code>caps: []</code> via <code>check</code>, <code>lint</code>, <code>test</code></td>
+              </tr>
+              <tr>
+                <td><code>bloody.mcp</code> / <code>bloody.a2a</code> / <code>bloody.otel</code></td>
+                <td><span class="pill gold">.Clock .Scheduler .Stdio</span></td>
+                <td>MCP JSON-RPC 2.0 server &amp; client, Agent-to-Agent discovery, vector RAG search, and OTLP JSON spans</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="docs">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker">Documentation</div>
+            <h2 class="section-title">Quickstart &amp; Edge Deployment</h2>
+          </div>
+        </div>
+
+        <div class="docs-grid">
+          <aside class="docs-nav">
+            <a href="#doc-start">Quickstart</a>
+            <a href="#doc-replay">Replay Model</a>
+            <a href="#doc-security">Security &amp; Caps</a>
+            <a href="#doc-edge">Cloudflare Workers</a>
+          </aside>
+          <div class="docs-content">
+            <div class="doc-block" id="doc-start">
+              <h3>Quickstart</h3>
+              <p>Clone and run the full workspace verification suite (including <code>blood lint</code>, offline examples, JS checks, and Wasm probe) with zero API keys required.</p>
+<pre>git clone https://github.com/hlix-ai/bloody-agents.git
+cd bloody-agents
+blood check
+blood test
+./scripts/verify.sh</pre>
+            </div>
+            <div class="doc-block" id="doc-replay">
+              <h3>Deterministic Replay &amp; Human Approvals</h3>
+              <p>Every <code>r.step</code> and <code>r.wait_for</code> writes to an append-only log keyed by run ID. When waiting for a human or a scheduled wake-up, execution returns immediately with <code>Waiting</code> or <code>Sleeping</code> (HTTP <code>202</code> in <code>bloody.serve</code>). Resume by calling <code>bloody.answer</code> and re-entering <code>bloody.run</code>.</p>
+            </div>
+            <div class="doc-block" id="doc-security">
+              <h3>Security &amp; Capability Model</h3>
+              <p>Rated <strong>83/100 (B)</strong> on <code>blood-scanner</code>. Core packages declare only <code>[.Clock, .Scheduler, .Stdio]</code>. <code>bloody.verified</code> uses hardcoded compiler verbs with zero shell interpolation and strips generated code to <code>caps: []</code>.</p>
+            </div>
+            <div class="doc-block" id="doc-edge">
+              <h3>Cloudflare Workers &amp; Edge Hosts</h3>
+              <p><code>packages/workers/wasm</code> compiles a standalone Wasm <code>cdylib</code> exporting only <code>bloody_probe</code> and <code>bloody_dispatch</code> over a narrow 10-import JSPI host bridge, backed by Cloudflare D1 or PostgreSQL.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <div class="container">
+      <div class="section-kicker">hlix.ai Open-Source Blood Stack</div>
+      <div class="trio-grid">
+        <a class="trio-card " href="https://plasma.hlix.ai">
+          <div class="trio-domain">plasma.hlix.ai</div>
+          <h4>Plasma</h4>
+          <p>Blood-native web framework with typed effects, OpenAPI 3.1, async HTTP/1.1, and Cloudflare Workers Wasm.</p>
+        </a>
+        <a class="trio-card current" href="https://agents.hlix.ai">
+          <div class="trio-domain">agents.hlix.ai</div>
+          <h4>bloody-agents</h4>
+          <p>Durable serverless agent runtime with append-only replay logs, human approvals, and explicit capabilities.</p>
+        </a>
+        <a class="trio-card " href="https://checks.hlix.ai">
+          <div class="trio-domain">checks.hlix.ai</div>
+          <h4>bloody-checks</h4>
+          <p>Incremental content-hashed verification runner and native policy scanner built to crush 25-minute CI walls.</p>
+        </a>
+      </div>
+      <div class="footer-bottom">
+        <div class="footer-hlix">
+          <span>Built in Blood by</span>
+          <a href="https://hlix.ai" target="_blank" rel="noopener"><img src="./assets/hlix-logo-wordmark-dark-bg.png" alt="hlix.ai" /></a>
+          <span>· MIT License</span>
+        </div>
+        <div style="display:flex;gap:16px;">
+          <a href="https://github.com/hlix-ai/bloody-agents" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://hlix.ai" target="_blank" rel="noopener">hlix.ai</a>
+          <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood Lang</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js"></script>
+</body>
+</html>
