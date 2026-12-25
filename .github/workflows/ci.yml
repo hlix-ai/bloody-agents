@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: macos-latest
+            target: macos-arm64
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Install system tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+
+      - name: Ensure Rust stable wasm-ld (LLD 23+)
+        run: |
+          rustup update stable --no-self-update
+          for candidate in "$HOME"/.rustup/toolchains/stable-*/lib/rustlib/*/bin/gcc-ld/wasm-ld; do
+            if [ -x "$candidate" ]; then
+              echo "BLOOD_WASM_LD=$candidate" >> "$GITHUB_ENV"
+              "$candidate" --version
+              break
+            fi
+          done
+
+      - name: Install latest Blood toolchain
+        env:
+          BLOOD_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          META="$(curl -fsSL https://anoma.ly/release/blood/cli/stable.json)"
+          VERSION="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["release"]["version"])' <<< "$META")"
+          REL_URL="$(python3 -c 'import json,os,sys; d=json.load(sys.stdin); print(d["release"]["targets"][os.environ["BLOOD_TARGET"]]["url"])' <<< "$META")"
+          SHA256="$(python3 -c 'import json,os,sys; d=json.load(sys.stdin); print(d["release"]["targets"][os.environ["BLOOD_TARGET"]]["sha256"])' <<< "$META")"
+          URL="https://anoma.ly${REL_URL}"
+          ARCHIVE="$(mktemp)"
+          trap 'rm -f "$ARCHIVE"' EXIT
+          echo "Downloading Blood ${VERSION} for ${BLOOD_TARGET}..."
+          curl -fsSL "$URL" -o "$ARCHIVE"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "${SHA256}  ${ARCHIVE}" | sha256sum -c -
+          else
+            echo "${SHA256}  ${ARCHIVE}" | shasum -a 256 -c -
+          fi
+          DEST="$HOME/.blood/toolchains/v${VERSION}"
+          mkdir -p "$DEST" "$HOME/.blood/bin"
+          tar -xzf "$ARCHIVE" -C "$DEST" --strip-components=1 2>/dev/null || tar -xzf "$ARCHIVE" -C "$DEST"
+          if [ -x "$DEST/blood" ]; then
+            ln -sfn "$DEST/blood" "$HOME/.blood/bin/blood"
+          elif [ -x "$DEST/bin/blood" ]; then
+            ln -sfn "$DEST/bin/blood" "$HOME/.blood/bin/blood"
+          else
+            echo "error: could not locate blood binary in $DEST" >&2
+            find "$DEST" -maxdepth 3 >&2
+            exit 1
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Run full verification suite
+        run: ./scripts/verify.sh
+
+      - name: Check Markdown relative links
+        if: runner.os == 'Linux'
+        run: |
+          python3 - <<'PY'
+          import re, pathlib, sys
+          root = pathlib.Path(".")
+          md_files = sorted(
+              p for p in root.rglob("*.md")
+              if ".git" not in p.parts and "node_modules" not in p.parts
+          )
+          link_re = re.compile(r'\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)')
+          broken = []
+          count = 0
+          for f in md_files:
+              text = f.read_text(encoding="utf-8")
+              for m in link_re.finditer(text):
+                  target = m.group(1)
+                  if target.startswith(("http://", "https://", "mailto:")):
+                      continue
+                  count += 1
+                  if not (f.parent / target).resolve().exists():
+                      broken.append((str(f), target))
+          print(f"Checked {len(md_files)} markdown files and {count} internal links; broken={len(broken)}")
+          for b in broken:
+              print("BROKEN:", b)
+          if broken:
+              sys.exit(1)
+          PY
