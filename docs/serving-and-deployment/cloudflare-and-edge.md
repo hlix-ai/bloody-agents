@@ -10,8 +10,10 @@ See [`packages/workers/README.md`](../../packages/workers/README.md) for the pac
 | --- | --- |
 | `packages/workers/bridge.blood` | Defines `Bridge` service (`fetch`, `next_chunk`, `emit`, `storage_open`, `storage_append`, `storage_close`, `now_ms`), `WorkerStorage` (`bloody.Storage`), and `WorkerModels` (`ai.Models`) |
 | `packages/workers/wasm/wasm.blood` | Standalone package binding `Bridge` to byte-slice `extern service Js` imports and exporting `bloody_probe` and `bloody_dispatch` |
-| `packages/workers/worker.mjs` | Cloudflare Workers ES module hosting the compiled `.wasm` module and `RunDurableObject` |
+| `packages/workers/worker.mjs` | Thin Workers entrypoint re-exporting `RunDurableObject` and `createWorkerApp(mod)` |
+| `packages/workers/runtime.mjs` | Shared Workers runtime exporting `RunDurableObject` (with `/schedule-alarm` and `alarm()`) and `createWorkerApp` (`fetch` and `scheduled`) |
 | `packages/workers/d1.mjs` | Cloudflare D1 storage adapter (`D1_SCHEMA`, `createD1Storage(db)`) with parameterized SQL queries and exclusive run locking |
+| `packages/workers/tests/worker_host.test.mjs` | Node test suite covering `RunDurableObject` (locking and alarms), `createD1Storage`, Vercel/Netlify/Deno deployers, `scheduled`, and optional `GET /probe` via `BLOOD_WASM_PATH` |
 | `packages/workers/deployers/_host.mjs` | Shared JSPI host helper exposing `createHostHandler` for non-Cloudflare runtimes |
 | `packages/workers/deployers/vercel.mjs` | `createVercelHandler({ wasmModule, storage, fetchImpl })` for Vercel Edge and Serverless Functions |
 | `packages/workers/deployers/netlify.mjs` | `createNetlifyHandler({ wasmModule, storage, fetchImpl })` for Netlify Edge Functions |
@@ -71,6 +73,19 @@ Each log name maps deterministically to one `RunDurableObject` instance (`env.RU
 - **`/open`:** Grants an exclusive lock lease (`DEFAULT_LEASE_MS = 30_000`) to a caller UUID and returns stored entries. Concurrent callers receive `busy` (`409`). If a worker dies without closing, lease expiry enables recovery.
 - **`/append`:** Checks active lock ownership and exact sequential index (`meta.count === at`) before writing `e:<at>` and advancing `meta.count` and `meta.lockUntil`. Any mismatch returns `conflict` (`409`).
 - **`/close`:** Clears the lease only when held by the closing owner.
+- **`/schedule-alarm` and `alarm()`:** `POST /schedule-alarm` persists `{ wakeAtMs, requestJson }` under `"alarm"` and calls `ctx.storage.setAlarm?.(wakeAtMs)`. When the alarm fires, `alarm()` atomically deletes `"alarm"`, records `"lastAlarm"`, and invokes `options.onAlarm(saved)` (or `env.ALARM_CALLBACK(saved)`). When a dispatch returns HTTP `202` with `status: "sleeping"` and a finite `wake_at_ms`, `createWorkerApp` automatically posts to `/schedule-alarm` on that run's Durable Object.
+
+## Cron triggers (`scheduled`) and host tests
+
+`createWorkerApp(wasmModule, options)` returns `{ fetch, scheduled }`:
+
+- `scheduled(controller, env, ctx)` calls `options.onScheduled(controller, env, ctx)` when provided, or dispatches `POST https://scheduled.internal/runs/schedule-${scheduledTime}` with `{ scheduledTime, cron }`, registering the promise with `ctx.waitUntil`.
+- Uncomment `"triggers": { "crons": ["0 * * * *"] }` in `packages/workers/wrangler.jsonc` to enable Cron Triggers.
+- Run the Node host test suite (pass `BLOOD_WASM_PATH` to also run `GET /probe` against a built `worker.wasm`, as `./scripts/verify.sh` does):
+
+```sh
+node --test packages/workers/tests/worker_host.test.mjs
+```
 
 ## Cloudflare D1 adapter (`packages/workers/d1.mjs`)
 
@@ -93,7 +108,7 @@ All three deployers delegate to `deployers/_host.mjs`, accepting a `WebAssembly.
 - **TLS:** Outbound HTTPS terminates TLS through the host runtime's `fetch` rather than Blood's pre-alpha native TLS stack.
 - **Sequential tools:** Wasm runs tool calls sequentially (`generate` / `stream`). Native builds can use `generate_parallel` and `Run.all`.
 - **Verification gate:** Workers cannot invoke the Blood compiler subprocess, so run `bloody.verified` natively or via a remote build service.
-- **Sleep and schedules:** `Run.sleep_until`, `Run.sleep_until_at`, and `Schedule` are implemented in `bloody` (see [Scheduling and Signals](../workflows/scheduling-and-signals.md)); wire Cloudflare alarms or Cron triggers in your Worker to re-invoke `bloody.run` when a run is due.
+- **Sleep and schedules:** `Run.sleep_until`, `Run.sleep_until_at`, and `Schedule` are implemented in `bloody` (see [Scheduling and Signals](../workflows/scheduling-and-signals.md)); `RunDurableObject` handles `/schedule-alarm` and `alarm()` for sleeping runs, and `createWorkerApp` exports `scheduled()` for Cron Triggers.
 
 ## Next steps
 

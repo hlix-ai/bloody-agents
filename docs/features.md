@@ -41,7 +41,7 @@ Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood an
 | Code mode | Model writes a program calling tools | `Program`, gated by `bloody.verified` | **0.3** |
 | Voice | Speech input/output | `bloody.voice` | Later |
 | Browser | Web automation | `bloody.browser` | Later |
-| Channels | Slack, Discord, Telegram, Teams | Channel packages | Later |
+| Channels | Slack, Discord, Telegram webhooks | `bloody.channels` (`parse_*`, `handle_*`) | **0.3** |
 
 ## Workflows and graphs
 
@@ -70,7 +70,7 @@ Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood an
 | `sleep()` | Pauses until a timestamp | `r.sleep_until`, `r.sleep_until_at` | **0.2** |
 | Schedules | Cron-triggered runs | `Schedule` (`every_ms`, `parse_cron`, `next_run_ms`, `is_due`, `run_id`) | **0.2** |
 | Background tasks | Durable child run ID hand-off | `r.spawn_id` | **0.2** |
-| Workflows from JSON | Declarative JSON workflow loader | Later | Later |
+| Workflows from JSON | Declarative JSON workflow loader | `WorkflowSpec`, `StepSpec`, `BlueprintError` (`from_json`, `validate`, `execute`) | **0.3** |
 | External orchestrator runners | Inngest / Temporal adapters | Not needed: log execution handles durability | No |
 
 ## Memory and storage
@@ -86,7 +86,7 @@ Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood an
 | Semantic recall | Retrieves messages by embedding | `Recall` (`bloody.search`) | **0.3** |
 | Vector stores | Similarity search | `Vectors` (`Vectors.Memory` in `bloody.search`) | **0.3** |
 | RAG | Chunk, embed, search, rank | `bloody.search` (`Embedder`, `split`, `index_document`, `query`, `rerank`) | **0.3** |
-| Knowledge | Shared agent documents | Built on `bloody.search` | Later |
+| Knowledge | Shared agent documents | `KnowledgeBase` (`add_page`, `search_context` in `bloody.search`) | **0.3** |
 | Database plug-ins | Postgres, D1, custom backends | `bloody.file` & Durable Objects (`0.1`); `bloody.sql` (`PostgresStorage`, `D1Storage`) & `d1.mjs` (`0.3`); `bloody.testkit` for custom plug-ins | **0.3** |
 
 ## Serving and deployment
@@ -102,9 +102,9 @@ Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood an
 | Resumable streams | Reconnects mid-stream | `bloody.watch(id, from)`, `GET /runs/:id/watch` | **0.2** |
 | Client SDK | Browser/TypeScript client | `@bloody-agents/client` (`packages/client-ts`) with `Last-Event-ID` reconnect | **0.2** |
 | Authentication | Caller verification | `Auth` (`AllowAll`, `Bearer`), `dispatch_authed` | **0.2** |
-| Roles and permissions | Access control | Role checks via `dispatch_authed` (`0.2`); richer policy layers later | Later |
+| Roles and permissions | Access control | `Policy`, `PolicyRule`, `dispatch_policy` (`bloody.serve`) | **0.3** |
 | Agent identity | Cryptographic agent identity | Later | Later |
-| A2A, ACP | Agent-to-agent protocols | `bloody.a2a`, `bloody.acp` | Later |
+| A2A, ACP | Agent-to-agent protocols | `bloody.a2a` (`AgentCard`, `handle_a2a`, `A2aClient`); `bloody.acp` later | **0.3** |
 
 ## Evaluation and observability
 
@@ -121,7 +121,7 @@ Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood an
 | Exporters | OpenTelemetry export | `bloody.otel` (`OtelSpan`, `SpanExporter`, `OtelMemory`, `OtelTelemetry`, `encode_otlp_json`) | **0.2** |
 | Logging | Structured log lines | Not needed: `std.Log` | **0.1** |
 | Token usage | Tracks input/output tokens | `ai.Usage` in `Reply` and `Observe` | **0.1** |
-| User feedback | Ratings on responses | Later | Later |
+| User feedback | Ratings on responses | `Feedback`, `Rating`, `FeedbackSummary` (`record`, `list`, `summarize` in `bloody.agents`) | **0.3** |
 
 ## Code execution and sandboxes
 
@@ -155,6 +155,6 @@ Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood an
 | Explicit capability auditing | Blood `caps` and `grants` declare required powers in `package.blood` | **0.1** |
 | Compact Workers Wasm artifact | `bloody.workers.wasm` builds to `93,917` bytes gzipped (6 imports, `1,114,112` bytes memory) | **0.1** |
 | Parameterized SQL storage | `bloody.sql` and `d1.mjs` never interpolate run IDs into SQL | **0.3** |
-| Workers alarm and Cron triggers | `Schedule` cadence helper shipped (`0.2`); platform alarm/cron wiring pending | Later |
+| Workers alarm and Cron triggers | `RunDurableObject.alarm` (`/schedule-alarm`) + `createWorkerApp.scheduled` (`runtime.mjs`) | **0.3** |
 
 See Mastra's documentation on [scheduled workflows on Workers](https://mastra.ai/docs/workflows/scheduled-workflows) and [`resume()` concurrency on D1, KV, and Durable Objects](https://mastra.ai/reference/workflows/run-methods/resume) for the gaps these guarantees address.

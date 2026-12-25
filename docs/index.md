@@ -21,7 +21,7 @@ Think of it as good manners, enforced by the type checker.
 
 ## Architecture at a glance
 
-Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `bloody.otel`, `bloody.search`, `bloody.mcp`, and `bloody.studio` declare `caps: []`.
+Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `bloody.otel`, `bloody.search`, `bloody.mcp`, `bloody.a2a`, `bloody.channels`, and `bloody.studio` declare `caps: []`.
 
 ```text
    native Blood program              edge hosts (Workers / Vercel / Netlify / Deno)
@@ -56,6 +56,8 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 | `bloody.otel` | `packages/otel` | OpenTelemetry spans (`OtelSpan`), `SpanExporter`, `OtelMemory`, `OtelTelemetry`, and `encode_otlp_json` | None (`caps: []`) |
 | `bloody.search` | `packages/search` | Vector store (`Vectors`), `Embedder` (`Hash`), RAG (`split`, `index_document`, `query`, `rerank`), and semantic `Recall` | None (`caps: []`) |
 | `bloody.mcp` | `packages/mcp` | Plain-value MCP JSON-RPC 2.0 server (`handle_rpc`, `handle_http`) and client (`McpTransport`, `McpClient`) | None (`caps: []`) |
+| `bloody.a2a` | `packages/a2a` | Plain-value Agent-to-Agent discovery (`AgentCard`, `AgentSkill`), JSON-RPC 2.0 handler (`handle_a2a`), and client (`A2aTransport`, `A2aClient`) | None (`caps: []`) |
+| `bloody.channels` | `packages/channels` | Plain-value Slack, Discord, and Telegram webhook parsers and reply handlers (`parse_*`, `handle_*`) | None (`caps: []`) |
 | `bloody.studio` | `packages/studio` | Local Run Inspector HTML UI and JSON API (`handle_studio`) | None (`caps: []`) |
 | `bloody.workers` | `packages/workers` | JSPI edge host bridge, `RunDurableObject`, `d1.mjs`, and `deployers/{vercel,netlify,deno}.mjs` | None in Blood (JS host) |
 | `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) | Host JSPI bridge |
@@ -66,7 +68,7 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 
 ### Getting Started
 - [Installation](getting-started/installation.md) — Blood `0.0.23+` toolchain, workspace checks, and test layout (`<package>/tests/*_tests.blood`)
-- [Quickstart](getting-started/quickstart.md) — Run offline examples and build your first durable agent
+- [Quickstart](getting-started/quickstart.md) — Run offline examples (including `research-assistant`) and build your first durable agent
 
 ### Core Concepts
 - [Runs and Logs](core-concepts/runs-and-logs.md) — Append-only logs, `linear struct Run`, replay semantics, idempotency keys, and `v` format compatibility
@@ -95,9 +97,11 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 - [Verified Code Overview](verified-code/overview.md) — `bloody.verified`, `Program`, unforgeable `Verified` values, `caps: []` sandboxing, and `bloody.sandbox`
 
 ### Serving and Deployment
-- [HTTP and SSE](serving-and-deployment/http-and-sse.md) — `bloody.serve.dispatch`, `dispatch_stream`, `GET /runs/:id/watch`, `SseEvent`, `Auth`, and `dispatch_authed`
+- [HTTP and SSE](serving-and-deployment/http-and-sse.md) — `bloody.serve.dispatch`, `dispatch_stream`, `GET /runs/:id/watch`, `SseEvent`, `Auth`, `dispatch_authed`, and `Policy` / `dispatch_policy`
 - [MCP](serving-and-deployment/mcp.md) — `bloody.mcp` JSON-RPC 2.0 server (`handle_rpc`, `handle_http`) and client (`McpTransport`, `McpClient`)
-- [Cloudflare and Edge](serving-and-deployment/cloudflare-and-edge.md) — `bloody.workers`, JSPI Wasm builds, `RunDurableObject`, `d1.mjs`, and Vercel/Netlify/Deno deployers
+- [A2A](serving-and-deployment/a2a.md) — `bloody.a2a` Agent-to-Agent discovery (`AgentCard`), task server (`handle_a2a`), and client (`A2aClient`)
+- [Channels](serving-and-deployment/channels.md) — `bloody.channels` Slack, Discord, and Telegram webhook parsers and handlers
+- [Cloudflare and Edge](serving-and-deployment/cloudflare-and-edge.md) — `bloody.workers`, JSPI Wasm builds, `runtime.mjs`, `RunDurableObject` alarms & Cron triggers, `d1.mjs`, and Vercel/Netlify/Deno deployers
 - [TypeScript Client](serving-and-deployment/typescript-client.md) — `@bloody-agents/client` for Node.js 18+ and browsers
 
 ### Quality and Observability

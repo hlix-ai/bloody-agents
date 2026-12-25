@@ -37,14 +37,14 @@ The first call fails with `bloody.Error.Waiting { name, ask }`, which callers ha
         │                          + bloody.workers.wasm     Durable Objects / D1, clock
         ▼                                 ▼
  ┌───────────────────────────────────────────────────────────────────────────┐
- │  bloody.serve     HTTP/JSON, SSE, watch, Auth  │  bloody.mcp    JSON-RPC  │
- │  bloody.studio    local Run Inspector UI/JSON  │  client-ts     ESM SDK   │
+ │  bloody.serve     HTTP/JSON, SSE, watch, Auth, Policy │ bloody.mcp  RPC   │
+ │  bloody.a2a       A2A discovery/RPC │ bloody.channels │ bloody.studio     │
  ├───────────────────────────────────────────────────────────────────────────┤
- │  bloody.agents    agents, tools, memory, layers, guards, Skill, Goal, eval│ ──▶ Type O (`ai`)
- │  bloody.search    Vectors, Embedder, RAG, Recall                          │
+ │  bloody.agents    agents, tools, memory, layers, guards, eval, Feedback   │ ──▶ Type O (`ai`)
+ │  bloody.search    Vectors, Embedder, RAG, Recall, KnowledgeBase           │
  ├───────────────────────────────────────────────────────────────────────────┤
- │  bloody           run, step, sleep, Schedule, watch, graph, Storage,      │  no deps,
- │                   Telemetry                                               │  caps: []
+ │  bloody           run, step, sleep, Schedule, WorkflowSpec, watch, graph, │  no deps,
+ │                   Storage, Telemetry                                      │  caps: []
  └───────────────────────────────────────────────────────────────────────────┘
         ▲                  ▲                ▲                  ▲
    bloody.file        bloody.sql      Durable Objects     bloody.otel
@@ -56,18 +56,20 @@ The first call fails with `bloody.Error.Waiting { name, ask }`, which callers ha
 
 | Package | Folder | Contents | Capabilities |
 | --- | --- | --- | --- |
-| `bloody` | `packages/core` | `Run`, `run`, `step`, `retry`, `step_with` (`StepOptions`), `wait_for`, `answer`, `send`, `receive`, `child`, `spawn_id`, `each`, `all`, `fork`, `sleep_until`, `sleep_until_at`, `Schedule`, `watch`, `key`, `saved`, `save`, `graph`, `Storage`, `Telemetry` | None (`caps: []`) |
-| `bloody.agents` | `packages/agents` | `Agent`, `Reply`, `ask`, `generate`, `stream`, `generate_parallel`, `generate_object`, `generate_in`, `stream_in`, `Thread` (`user_from`, `parse_speaker`, `shorten`), `Window`, `Notes`, `Redact`, `Budget`, `Cached`, `Observe`, `Fallback`, `Guard` (`Injection`, `Private`, `Moderate`), `Skill`, `Goal` (`pursue`), `Score`, `Cases`, `compare` | Type O (`ai`) |
-| `bloody.serve` | `packages/serve` | `Method`, `Header`, `Request`, `Response`, `match_path`, `SseEvent`, `sse_chunk`, `sse_json`, `Response.sse`, `RunReply`, `AnswerInput`, `answer_raw`, `dispatch`, `dispatch_stream`, `GET /runs/:id/watch`, `Auth` (`AllowAll`, `Bearer`), `dispatch_authed` | None (`caps: []`) |
+| `bloody` | `packages/core` | `Run`, `run`, `step`, `retry`, `step_with` (`StepOptions`), `wait_for`, `answer`, `send`, `receive`, `child`, `spawn_id`, `each`, `all`, `fork`, `sleep_until`, `sleep_until_at`, `Schedule`, `WorkflowSpec`, `StepSpec`, `BlueprintError`, `watch`, `key`, `saved`, `save`, `graph`, `Storage`, `Telemetry` | None (`caps: []`) |
+| `bloody.agents` | `packages/agents` | `Agent`, `Reply`, `ask`, `generate`, `stream`, `generate_parallel`, `generate_object`, `generate_in`, `stream_in`, `Thread` (`user_from`, `parse_speaker`, `shorten`), `Window`, `Notes`, `Redact`, `Budget`, `Cached`, `Observe`, `Fallback`, `Guard` (`Injection`, `Private`, `Moderate`), `Skill`, `Goal` (`pursue`), `Score`, `Cases`, `compare`, `Feedback`, `Rating`, `FeedbackSummary` | Type O (`ai`) |
+| `bloody.serve` | `packages/serve` | `Method`, `Header`, `Request`, `Response`, `match_path`, `SseEvent`, `sse_chunk`, `sse_json`, `Response.sse`, `RunReply`, `AnswerInput`, `answer_raw`, `dispatch`, `dispatch_stream`, `GET /runs/:id/watch`, `Auth` (`AllowAll`, `Bearer`), `dispatch_authed`, `Policy`, `PolicyRule`, `dispatch_policy` | None (`caps: []`) |
 | `bloody.file` | `packages/file` | `Files`, `unlock` ([README](packages/file/README.md)) | `.Fs` |
 | `bloody.sql` | `packages/sql` | `SqlDriver`, `POSTGRES_SCHEMA`, `D1_SCHEMA`, `PostgresStorage`, `D1Storage`, `InMemorySqlDriver` | None (`caps: []`) |
 | `bloody.verified` | `packages/verified` | `File`, `Verified`, `Refused`, `verify`, `verify_default`, `Program` | `.Clock .Env .Fs .Process .Random` |
 | `bloody.sandbox` | `packages/sandbox` | `Sandbox` (`DenyAll`, `Memory`), `resolve_scoped`, `read_scoped`, `write_scoped`, `list_scoped` | `.Fs` |
 | `bloody.otel` | `packages/otel` | `OtelSpan`, `SpanExporter`, `OtelRead`, `OtelMemory`, `OtelTelemetry`, `encode_otlp_json` | None (`caps: []`) |
-| `bloody.search` | `packages/search` | `Vectors` (`Memory`), `Embedder` (`Hash`), `split`, `index_document`, `query`, `rerank`, `Recall` | None (`caps: []`) |
+| `bloody.search` | `packages/search` | `Vectors` (`Memory`), `Embedder` (`Hash`), `split`, `index_document`, `query`, `rerank`, `Recall`, `KnowledgeBase` | None (`caps: []`) |
 | `bloody.mcp` | `packages/mcp` | `handle_rpc`, `handle_http`, `McpTransport`, `McpClient` | None (`caps: []`) |
+| `bloody.a2a` | `packages/a2a` | `AgentSkill`, `AgentCard`, `TaskState`, `A2aTask`, `handle_a2a`, `A2aTransport`, `A2aClient` | None (`caps: []`) |
+| `bloody.channels` | `packages/channels` | `ChannelKind`, `IncomingMessage`, `OutgoingReply`, `SlackEvent`, `DiscordEvent`, `parse_slack`, `parse_discord`, `parse_telegram`, `handle_slack`, `handle_discord`, `handle_telegram` | None (`caps: []`) |
 | `bloody.studio` | `packages/studio` | `handle_studio` local Run Inspector HTML UI and JSON API | None (`caps: []`) |
-| `bloody.workers` | `packages/workers` | `Bridge`, `WorkerStorage`, `WorkerModels`, `worker.mjs`, `RunDurableObject`, `d1.mjs`, `deployers/{vercel,netlify,deno}.mjs`, `wrangler.jsonc`, `config.capnp` ([README](packages/workers/README.md)) | None in Blood (JS host) |
+| `bloody.workers` | `packages/workers` | `Bridge`, `WorkerStorage`, `WorkerModels`, `worker.mjs`, `runtime.mjs`, `RunDurableObject`, `d1.mjs`, `deployers/{vercel,netlify,deno}.mjs`, `wrangler.jsonc`, `config.capnp` ([README](packages/workers/README.md)) | None in Blood (JS host) |
 | `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` binding `Bridge` to `JsBridge` imports and exporting `bloody_probe`, `bloody_dispatch` | Host JSPI bridge |
 | `bloody.testkit` | `packages/testkit` | `storage()`, `DieAfter` | None (`caps: []`) |
 | `@bloody-agents/client` | `packages/client-ts` | Zero-dependency ESM TypeScript SDK with SSE streaming and `Last-Event-ID` reconnect | Node 18+ / browser `fetch` |
@@ -117,7 +119,7 @@ Omitting a tool variant is a compile error. Approval requires no separate hook: 
 - Guardrail layers: `Guard.Injection`, `Guard.Private`, `Guard.Moderate`
 - `Skill` (`Skill.select`, `Agent.with_skills`) for on-demand instruction injection
 - `Goal` (`Agent.pursue`) for evaluator-driven iteration loops
-- Evaluation utilities: `Score` (`exact`, `contains`, `contains_all`, `length`, `json_valid`, `average`, `judge`), `Cases`, and `compare`
+- Evaluation utilities: `Score` (`exact`, `contains`, `contains_all`, `length`, `json_valid`, `average`, `judge`), `Cases`, `compare`, and durable `Feedback` (`Rating`, `FeedbackSummary`)
 
 ## Workflows, scheduling, signals, and graphs
 
@@ -133,6 +135,7 @@ Workflows are ordinary Blood control flow inside `bloody.run`: `if` and `match` 
 - `bloody.send` and `r.receive` store and read durable signals at `@signal/$channel/$seq`.
 - `bloody.watch` reads log records from an offset for resumable streaming and inspection.
 - `bloody.fork` copies log entries from an existing run prior to a named step into a new run.
+- `WorkflowSpec` decodes, validates, and executes declarative JSON workflow blueprints (`Task`, `Wait`, `Sleep`, `Branch`).
 
 Use `r.graph` when explicit state transitions matter or when a flow can loop back to an earlier node. Every move is saved as a step, and `max_moves` stops non-terminating graphs with `Error.TooManyMoves`:
 
@@ -157,13 +160,15 @@ With `@derive(verify.Statechart)` on the node enum, Blood's `verify` package can
 - `RunReply`, `AnswerInput`, `answer_raw`
 - `dispatch` for `GET /health`, `GET /runs/:id/watch`, `POST /runs/:id`, and `POST /runs/:id/answer` (`Waiting` and `Sleeping` both return `202`)
 - `dispatch_stream` for `POST /runs/:id/stream` (and `POST /runs/:id`)
-- `Auth`, `Auth.AllowAll`, `Auth.Bearer`, and `dispatch_authed` for identity and role checks
+- `Auth`, `Auth.AllowAll`, `Auth.Bearer`, `dispatch_authed`, and RBAC `Policy` (`PolicyRule`, `dispatch_policy`) for identity and role checks
 
 `dispatch` expects `on_run: (str, str) -> Result<str, bloody.Error>` because Blood closure types cannot list concrete `fails` sets.
 
 Companion packages extend the serving layer without adding capabilities to `bloody.serve`:
 
 - **`bloody.mcp`** provides plain-value MCP JSON-RPC 2.0 server handlers (`handle_rpc`, `handle_http`) and client calls (`McpTransport`, `McpClient`).
+- **`bloody.a2a`** provides Agent-to-Agent discovery (`GET /.well-known/agent.json`), JSON-RPC 2.0 task exchange (`POST /a2a`), and `A2aClient` over `A2aTransport`.
+- **`bloody.channels`** provides plain-value Slack, Discord, and Telegram webhook parsers and reply handlers with deterministic run IDs.
 - **`bloody.studio`** serves a self-contained local Run Inspector HTML UI and JSON API via `handle_studio`.
 - **`@bloody-agents/client`** (`packages/client-ts`) is a zero-dependency ESM TypeScript SDK supporting HTTP run dispatch, answers, SSE streaming, and `Last-Event-ID` reconnects against `GET /runs/:id/watch`.
 
@@ -242,11 +247,12 @@ The test suite also verifies that removing either the lock or the sequence-numbe
 
 ## Cloudflare Workers and edge hosts
 
-`packages/workers` pairs a JavaScript host (`worker.mjs`, `RunDurableObject`, `d1.mjs`, `deployers/{vercel,netlify,deno}.mjs`, `wrangler.jsonc`, `config.capnp`) with Blood Wasm entrypoints (`packages/workers/wasm`, `Bridge`, `WorkerStorage`, `WorkerModels`, `JsBridge`, `bloody_probe`, `bloody_dispatch`).
+`packages/workers` pairs a JavaScript host (`worker.mjs`, `runtime.mjs`, `RunDurableObject`, `d1.mjs`, `deployers/{vercel,netlify,deno}.mjs`, `wrangler.jsonc`, `config.capnp`) with Blood Wasm entrypoints (`packages/workers/wasm`, `Bridge`, `WorkerStorage`, `WorkerModels`, `JsBridge`, `bloody_probe`, `bloody_dispatch`).
 
 - **Compact Wasm artifact:** the standalone `bloody.workers.wasm` `cdylib` build measures `93,917` bytes gzipped (under the 200 KB cap), with 6 imports and `1,114,112` bytes of linear memory.
 - **Isolated instance per request:** requests do not share Wasm linear memory.
 - **Platform TLS:** outbound HTTPS calls execute through the edge runtime's `fetch`.
+- **Alarms and Cron triggers:** `RunDurableObject` supports `POST /schedule-alarm` and `alarm()` for sleeping runs (automatically scheduled on `202` `sleeping` responses), and `createWorkerApp` exports a `scheduled(controller, env, ctx)` handler for Cloudflare Cron Triggers.
 - **Sequential tool execution:** Wasm runs tools sequentially; native Blood builds can use `generate_parallel` and `Run.all`.
 
 See [packages/workers/README.md](packages/workers/README.md) for deployment configuration, D1 setup, and host bridge details.
@@ -258,7 +264,7 @@ See [packages/workers/README.md](packages/workers/README.md) for deployment conf
 | The log is the source of truth | Run tests replay with `bloody.testkit.DieAfter` after each save |
 | Requests start, work, and finish | No timers or background tasks in `packages/core` |
 | Single writer per run | Every storage plug-in passes `bloody.testkit.storage()` |
-| No powers in core, serve, sql, otel, search, mcp, or studio | `caps: []` in each package's `package.blood` |
+| No powers in core, serve, sql, otel, search, mcp, a2a, channels, or studio | `caps: []` in each package's `package.blood` |
 | Backwards-compatible logs | Entries carry version `v`; `packages/core/old_runs/v1_refund.jsonl` is decoded in tests |
 | Untrusted run IDs | Encoded in file paths (`bloody.file`) and parameterized in SQL (`bloody.sql`, `d1.mjs`) |
 | Tests stay out of production builds | All tests live under `<package>/tests/*_tests.blood` |
@@ -269,7 +275,7 @@ See [packages/workers/README.md](packages/workers/README.md) for deployment conf
 | --- | --- | --- |
 | **0.1** | Implemented | `bloody`, `bloody.agents`, `bloody.serve`, `bloody.file`, `bloody.verified`, `bloody.workers`, `bloody.testkit`, and four offline examples |
 | **0.2** | Implemented | `sleep_until`, `sleep_until_at`, `Schedule`, `spawn_id`, `watch`, `GET /runs/:id/watch`, `Sleeping` → `202`, `Auth`/`dispatch_authed`, `Guard`, `Fallback`, `Skill`, `Goal`, `Thread.shorten`/`user_from`, `Cases`/`compare`, `bloody.otel`, and `@bloody-agents/client` |
-| **0.3** | Implemented | `bloody.sql` (Postgres/D1), `bloody.sandbox`, `bloody.search` (RAG/`Recall`), `bloody.mcp`, `bloody.studio`, `Program`, `d1.mjs`, and Vercel/Netlify/Deno deployers |
+| **0.3** | Implemented | `bloody.sql` (Postgres/D1), `bloody.sandbox`, `bloody.search` (RAG/`Recall`/`KnowledgeBase`), `bloody.mcp`, `bloody.a2a`, `bloody.channels`, `bloody.studio`, `WorkflowSpec`, `Policy`/`dispatch_policy`, `Feedback`, `Program`, `d1.mjs`, Durable Object alarms & Cron triggers, Vercel/Netlify/Deno deployers, and `examples/research-assistant` |
 
 See [docs/features.md](docs/features.md) for the full feature matrix and status.
 

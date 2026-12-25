@@ -109,6 +109,41 @@ let summary = bloody.agents.compare(agent_a, agent_b, model, suite) { actual, ex
 }?
 ```
 
+## Durable user feedback (`Feedback`)
+
+`packages/agents/feedback.blood` stores ratings in an append-only log under `@feedback/<run_id>` in `bloody.Storage`:
+
+```blood
+@derive(Copy, Eq, Show, std.Json)
+pub enum Rating {
+    Up,
+    Down,
+    Score { value: u8 },
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Feedback {
+    pub run_id: str
+    pub step: str = ""
+    pub rating: Rating
+    pub comment: str = ""
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct FeedbackSummary {
+    pub total: u64
+    pub positive: u64
+    pub negative: u64
+    pub mean_score: f64
+}
+
+pub fn Feedback.record(item: Feedback) needs { bloody.Storage } fails { bloody.Error }
+pub fn Feedback.list(run_id: str) -> Vec<Feedback> needs { bloody.Storage } fails { bloody.Error }
+pub fn Feedback.summarize(items: [Feedback]) -> FeedbackSummary
+```
+
+`Feedback.summarize` normalizes `Rating.Up` to `1.0`, `Rating.Down` to `0.0`, and `Rating.Score { value }` (clamped to `0..=5`) linearly to `0.0..=1.0`, counting scores `>= 4` as `positive` and `<= 2` as `negative`.
+
 ## Next steps
 
 - [Telemetry and OpenTelemetry](telemetry-and-otel.md) — Capture step events and export OTLP spans during runs

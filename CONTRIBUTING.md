@@ -28,7 +28,7 @@ npm test
 1. For changes larger than a small fix, open an issue first to confirm scope.
 2. Add a failing test under `<package>/tests/*_tests.blood`.
 3. Implement the fix or feature.
-4. Run all three verification commands:
+4. Run the verification commands (or `./scripts/verify.sh` for the full workspace check including examples, JS tests, and Wasm build/probe):
 
 ```sh
 blood check

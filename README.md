@@ -36,22 +36,26 @@ blood check
 blood test
 ```
 
+To run the full workspace check (including `blood lint`, all offline examples, JS checks, and Wasm build/probe), run `./scripts/verify.sh`.
+
 ## Packages
 
 | Package | Folder | Purpose | Capabilities |
 | --- | --- | --- | --- |
-| `bloody` | `packages/core` | Runs, steps, retries, timeouts, sleep (`sleep_until`, `sleep_until_at`), schedules (`Schedule`), signals, child scopes (`child`, `spawn_id`), forking, log watch (`watch`), graphs, `Storage`, `Telemetry` | None (`caps: []`) |
-| `bloody.agents` | `packages/agents` | Durable agents, tool loops, streaming, parallel tools, structured output, memory (`Thread`, `Window`, `Notes`, `shorten`, speaker attribution), middleware (`Redact`, `Budget`, `Cached`, `Observe`, `Fallback`), guardrails (`Guard`), `Skill`, `Goal`, evals (`Score`, `Cases`, `compare`) | Type O (`ai`) |
-| `bloody.serve` | `packages/serve` | Plain-value HTTP requests/responses, path matching, SSE encoding, run routing (`dispatch`, `dispatch_stream`, `GET /runs/:id/watch`, `Sleeping` → `202`), and authentication (`Auth`, `dispatch_authed`) | None (`caps: []`) |
+| `bloody` | `packages/core` | Runs, steps, retries, timeouts, sleep (`sleep_until`, `sleep_until_at`), schedules (`Schedule`), JSON blueprints (`WorkflowSpec`, `StepSpec`), signals, child scopes (`child`, `spawn_id`), forking, log watch (`watch`), graphs, `Storage`, `Telemetry` | None (`caps: []`) |
+| `bloody.agents` | `packages/agents` | Durable agents, tool loops, streaming, parallel tools, structured output, memory (`Thread`, `Window`, `Notes`, `shorten`, speaker attribution), middleware (`Redact`, `Budget`, `Cached`, `Observe`, `Fallback`), guardrails (`Guard`), `Skill`, `Goal`, evals (`Score`, `Cases`, `compare`), `Feedback` | Type O (`ai`) |
+| `bloody.serve` | `packages/serve` | Plain-value HTTP requests/responses, path matching, SSE encoding, run routing (`dispatch`, `dispatch_stream`, `GET /runs/:id/watch`, `Sleeping` → `202`), authentication (`Auth`, `dispatch_authed`), and RBAC policies (`Policy`, `PolicyRule`, `dispatch_policy`) | None (`caps: []`) |
 | `bloody.file` | `packages/file` | File-backed `bloody.Storage` plug-in for local development or a single server ([README](packages/file/README.md)) | `.Fs` |
 | `bloody.sql` | `packages/sql` | Parameterized PostgreSQL and Cloudflare D1 `bloody.Storage` plug-ins over `SqlDriver`, with `POSTGRES_SCHEMA`, `D1_SCHEMA`, and `InMemorySqlDriver` | None (`caps: []`) |
 | `bloody.verified` | `packages/verified` | Verification gate (`verify`, `verify_default`, `Program`) returning `Verified` only after `check`, `lint`, and `test` pass with `caps: []` | `.Clock .Env .Fs .Process .Random` |
 | `bloody.sandbox` | `packages/sandbox` | Execution `Sandbox` service (`DenyAll`, `Memory`) and workspace-jailed filesystem helpers (`resolve_scoped`, `read_scoped`, `write_scoped`, `list_scoped`) | `.Fs` |
 | `bloody.otel` | `packages/otel` | OpenTelemetry spans (`OtelSpan`), `SpanExporter`, `OtelMemory`, `OtelTelemetry`, and OTLP JSON encoding (`encode_otlp_json`) | None (`caps: []`) |
-| `bloody.search` | `packages/search` | Vector store (`Vectors`), `Embedder` (`Hash`), RAG chunking/search/reranking (`split`, `index_document`, `query`, `rerank`), and semantic `Recall` | None (`caps: []`) |
+| `bloody.search` | `packages/search` | Vector store (`Vectors`), `Embedder` (`Hash`), RAG chunking/search/reranking (`split`, `index_document`, `query`, `rerank`), semantic `Recall`, and `KnowledgeBase` | None (`caps: []`) |
 | `bloody.mcp` | `packages/mcp` | Plain-value Model Context Protocol JSON-RPC 2.0 server (`handle_rpc`, `handle_http`) and client (`McpTransport`, `McpClient`) | None (`caps: []`) |
+| `bloody.a2a` | `packages/a2a` | Plain-value Agent-to-Agent discovery (`AgentCard`, `AgentSkill`), JSON-RPC 2.0 handler (`handle_a2a`), and client (`A2aTransport`, `A2aClient`) | None (`caps: []`) |
+| `bloody.channels` | `packages/channels` | Plain-value Slack, Discord, and Telegram webhook parsers and reply handlers (`parse_*`, `handle_*`) | None (`caps: []`) |
 | `bloody.studio` | `packages/studio` | Self-contained local HTTP Run Inspector HTML UI and JSON API (`handle_studio`) | None (`caps: []`) |
-| `bloody.workers` | `packages/workers` | Cloudflare Workers host bridge (`Bridge`, `WorkerStorage`, `WorkerModels`), `worker.mjs`, `RunDurableObject`, `d1.mjs`, and `deployers/{vercel,netlify,deno}.mjs` ([README](packages/workers/README.md)) | None in Blood (JS host) |
+| `bloody.workers` | `packages/workers` | Cloudflare Workers host bridge (`Bridge`, `WorkerStorage`, `WorkerModels`), `worker.mjs`, `runtime.mjs`, `RunDurableObject` (with alarm/Cron hooks), `d1.mjs`, and `deployers/{vercel,netlify,deno}.mjs` ([README](packages/workers/README.md)) | None in Blood (JS host) |
 | `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) exporting `bloody_probe` and `bloody_dispatch` | Host JSPI bridge |
 | `bloody.testkit` | `packages/testkit` | Shared `Storage` conformance tests (`storage()`) and crash-injection layer (`DieAfter`) | None (`caps: []`) |
 | `@bloody-agents/client` | `packages/client-ts` | Zero-dependency ESM TypeScript SDK with SSE streaming and `Last-Event-ID` reconnect | Node 18+ / browser `fetch` |
@@ -66,6 +70,7 @@ All examples run offline with `ai.Fake` and require no API key:
 - `examples/durable-workflow` — multi-step workflow with retries, signals, child scopes, and a node graph
 - `examples/eval-suite` — scoring replies with deterministic scorers and a judge model
 - `examples/verified-coder` — running generated code through `bloody.verified`
+- `examples/research-assistant` — offline end-to-end flow combining `KnowledgeBase` search, `Recall`, skills, guards, MCP, OTel, RBAC (`Policy`), and Studio
 
 ## Examples in code
 
@@ -139,7 +144,7 @@ let resp = bloody.serve.dispatch(req) { id, body =>
 }
 ```
 
-Use `bloody.serve.dispatch_stream` for `POST /runs/:id/stream` (and `POST /runs/:id`) Server-Sent Events responses, and `bloody.serve.dispatch_authed` with `Auth.Bearer` or `Auth.AllowAll` to enforce caller identity and roles.
+Use `bloody.serve.dispatch_stream` for `POST /runs/:id/stream` (and `POST /runs/:id`) Server-Sent Events responses, `bloody.serve.dispatch_authed` with `Auth.Bearer` or `Auth.AllowAll` for caller authentication, and `bloody.serve.dispatch_policy` with `Policy` / `PolicyRule` for rule-based RBAC.
 
 ## Documentation
 

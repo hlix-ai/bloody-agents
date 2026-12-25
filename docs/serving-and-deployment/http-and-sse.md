@@ -98,8 +98,40 @@ provide { bloody.Storage.Memory, bloody.serve.Auth.Bearer(tokens) } {
 }
 ```
 
+## Role-based access control (`Policy` & `dispatch_policy`)
+
+`packages/serve/policy.blood` layers ordered, first-match-wins RBAC rules (default deny) on top of `Auth`:
+
+```blood
+@derive(Eq, Show, std.Json)
+pub struct PolicyRule {
+    pub method: Method,
+    pub path_pattern: str,
+    pub allowed_roles: Vec<str> = [],
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Policy {
+    pub rules: Vec<PolicyRule> = [],
+}
+
+pub fn Policy.allow(mut p: Policy, method: Method, path_pattern: str, allowed_roles: Vec<str>)
+pub fn Policy.authorize(p: Policy, principal: Principal, req: Request) -> bool
+
+pub fn dispatch_policy(
+    req: Request,
+    policy: Policy,
+    on_run: (Principal, str, str) -> Result<str, bloody.Error>,
+) -> Response needs { bloody.Storage, Auth }
+```
+
+- An empty `allowed_roles` list permits any authenticated `Principal`.
+- `dispatch_policy` leaves `GET /health` public, verifies `Auth.verify(req)` (`401`/`403` on failure), enforces `policy.authorize(principal, req)` (`403` when denied), and routes `POST /runs/:id`, `POST /runs/:id/answer`, and `GET /runs/:id/watch`.
+
 ## Next steps
 
 - [TypeScript Client](typescript-client.md) — Consume these endpoints from Node.js or browsers
 - [Cloudflare and Edge](cloudflare-and-edge.md) — Run `bloody_dispatch` inside Workers
-- [MCP](mcp.md) — Planned `0.3` Model Context Protocol support
+- [MCP](mcp.md) — Model Context Protocol JSON-RPC 2.0 server and client
+- [A2A](a2a.md) — Agent-to-Agent discovery and task exchange
+- [Channels](channels.md) — Slack, Discord, and Telegram webhook handlers

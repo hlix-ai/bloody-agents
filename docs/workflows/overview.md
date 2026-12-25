@@ -72,6 +72,33 @@ let copied = bloody.fork("refund-42", "refund-42-retry", "pay")?
 
 `fork` copies every entry in `"refund-42"` appearing strictly before the step named `"pay"` into `"refund-42-retry"` and returns the number of copied entries. Running your workflow against `"refund-42-retry"` replays the copied prefix and executes `"pay"` afresh.
 
+## Declarative JSON blueprints (`WorkflowSpec`)
+
+When workflows are stored or edited as data, `packages/core/blueprint.blood` provides `WorkflowSpec`, `StepSpec`, and `BlueprintError`:
+
+```blood
+@derive(Eq, Show, std.Json)
+pub enum StepSpec {
+    Task { name: str, action: str, input: str = "" },
+    Wait { name: str, ask: str },
+    Sleep { name: str, until_ms: u64 },
+    Branch {
+        name: str,
+        condition_step: str,
+        equals: str,
+        then_steps: Vec<StepSpec>,
+        else_steps: Vec<StepSpec> = [],
+    },
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WorkflowSpec { pub name: str, pub steps: Vec<StepSpec> }
+```
+
+- `WorkflowSpec.from_json(text)` decodes JSON, returning `BlueprintError.InvalidJson { why }` on parse errors.
+- `WorkflowSpec.validate(spec)` checks that the workflow and every step (including nested branches) have non-empty, unique names (`EmptyName`, `EmptyWorkflow`, `DuplicateStep`).
+- `WorkflowSpec.execute(spec, r, now_ms, on_task) -> Map<str, str>` validates and executes each step durably against `r`, saving `.Task` outputs via `r.saved`/`r.save`, pausing on `.Wait` (`r.wait_for`) and `.Sleep` (`r.sleep_until_at`), and branching on prior step outputs.
+
 ## Next steps
 
 - [Graphs](graphs.md) — Explicit state machines with saved moves and `max_moves`

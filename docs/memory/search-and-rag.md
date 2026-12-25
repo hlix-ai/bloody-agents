@@ -84,6 +84,35 @@ provide { bloody.search.Vectors.Memory, bloody.search.Embedder.Hash(64) } {
 }
 ```
 
+## Knowledge bases (`KnowledgeBase`)
+
+`KnowledgeBase` (`packages/search/knowledge.blood`) wraps chunked page indexing and formatted retrieval under namespace `"kb/${kb.name}"`:
+
+```blood
+@derive(Eq, Show, std.Json)
+pub struct KnowledgeBase {
+    pub name: str,
+    pub chunk_size: u64 = 400,
+    pub overlap: u64 = 60,
+}
+
+pub fn KnowledgeBase.add_page(
+    kb: KnowledgeBase,
+    page_id: str,
+    title: str,
+    content: str,
+) -> u64 needs { Vectors, Embedder }
+
+pub fn KnowledgeBase.search_context(
+    kb: KnowledgeBase,
+    question: str,
+    top_k: u64,
+) -> str needs { Vectors, Embedder }
+```
+
+- `add_page` splits `content`, embeds each chunk, stores it with ID `"$page_id#$i"` and metadata `"title:$title"`, and returns the chunk count.
+- `search_context` queries `"kb/${kb.name}"`, reranks up to `top_k` hits, and returns a numbered block (`"1. [title] text\n..."`) or `""` when no hits match.
+
 ## Combining with agents
 
 You can expose `bloody.search.query` inside a tool arm on an `@derive(std.Json, ai.Toolset)` enum (so retrieved chunks are saved in the run log), or call `Recall.search` before building `Agent.instructions` alongside `bloody.agents.Notes`.

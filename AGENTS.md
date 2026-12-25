@@ -13,6 +13,7 @@ blood test
 ```
 
 - Report the exact commands run and their output, including any failures.
+- Run `./scripts/verify.sh` for the full workspace verification (version check, `check`, `lint` on every package and example, `test`, example runs, `client-ts` tests, JS syntax checks, and Wasm build + `GET /probe` test).
 - Never weaken a check to make it pass: do not delete tests, loosen assertions, silence lints, or widen `caps`.
 - New behavior requires a test that fails without it.
 - Bug fixes start with a test that reproduces the bug.
@@ -49,12 +50,14 @@ Look up current syntax and standard-library signatures with `blood guide <topic>
 | `packages/otel` | `bloody.otel` | OpenTelemetry spans, `SpanExporter`, `OtelTelemetry`, and OTLP JSON; `caps: []` |
 | `packages/search` | `bloody.search` | Vector store, deterministic `Embedder`, RAG helpers, and `Recall`; `caps: []` |
 | `packages/mcp` | `bloody.mcp` | Plain-value MCP JSON-RPC 2.0 server and client; `caps: []` |
+| `packages/a2a` | `bloody.a2a` | Plain-value A2A discovery, JSON-RPC 2.0 server and client; `caps: []` |
+| `packages/channels` | `bloody.channels` | Plain-value Slack, Discord, and Telegram webhook parsers and handlers; `caps: []` |
 | `packages/studio` | `bloody.studio` | Local Run Inspector HTML UI and JSON API; `caps: []` |
-| `packages/workers` | `bloody.workers` | Edge host bridge, `worker.mjs`, `RunDurableObject`, `d1.mjs`, and `deployers/` |
+| `packages/workers` | `bloody.workers` | Edge host bridge, `worker.mjs`, `runtime.mjs`, `RunDurableObject`, `d1.mjs`, and `deployers/` |
 | `packages/workers/wasm` | `bloody.workers.wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) |
 | `packages/testkit` | `bloody.testkit` | Shared plug-in conformance tests and `DieAfter`; `caps: []` |
 | `packages/client-ts` | `@bloody-agents/client` | Zero-dependency ESM TypeScript SDK with SSE streaming and `Last-Event-ID` reconnect |
-| `examples/` | | Offline examples (`support-agent`, `durable-workflow`, `eval-suite`, `verified-coder`), no API key required |
+| `examples/` | | Offline examples (`support-agent`, `durable-workflow`, `eval-suite`, `verified-coder`, `research-assistant`), no API key required |
 
 Every Blood package must declare symbols strictly under its own namespace (for example, `bloody.file.*` in `packages/file`).
 
