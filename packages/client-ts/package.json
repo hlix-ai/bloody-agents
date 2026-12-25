@@ -1,0 +1,21 @@
+{
+  "name": "@bloody-agents/client",
+  "version": "0.2.0",
+  "description": "Zero-dependency TypeScript and ESM client SDK for bloody-agents HTTP and SSE endpoints.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/client.test.mjs"
+  }
+}
