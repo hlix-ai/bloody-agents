@@ -1,0 +1,82 @@
+namespace bloody.otel
+
+priv fn is_nonzero_hex(text: str, expected_len: u64) -> bool {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() != expected_len { return false }
+    let has_nonzero = false
+    for b in bytes {
+        let digit = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+        if !digit { return false }
+        if b != 48u8 { has_nonzero = true }
+    }
+    has_nonzero
+}
+
+test "otel telemetry captures run lifecycle spans with non-zero ids" {
+    provide { bloody.Storage.Memory, OtelMemory, OtelTelemetry("demo"), bloody.Telemetry.Trace } {
+        let out = bloody.run<u64>("traced-otel") { r =>
+            let a = r.step<u64>("one") { 20 }?
+            r.step<u64>("two") { a + 2 }?
+        }?
+        assert out == 22
+
+        let _ = bloody.Storage.open("busy-otel")?
+        let busy: Result<Vec<str>, bloody.Storage.Error> = try bloody.Storage.open("busy-otel")
+        assert busy is .Err(bloody.Storage.Error.Busy)
+        bloody.Storage.close("busy-otel")
+
+        let captured = OtelRead.spans()
+        assert captured.len() == 7
+
+        assert captured[0].name == "run.started"
+        assert captured[0].status == "OK"
+        assert captured[1].name == "step.saved"
+        assert captured[1].status == "OK"
+        assert captured[2].name == "step.saved"
+        assert captured[2].status == "OK"
+        assert captured[3].name == "run.finished"
+        assert captured[3].status == "OK"
+
+        assert captured[4].name == "run.started"
+        assert captured[5].name == "run.failed"
+        assert captured[5].status == "ERROR"
+        assert captured[6].name == "run.finished"
+
+        assert captured[0].trace_id == captured[1].trace_id
+        assert captured[1].trace_id == captured[2].trace_id
+        assert captured[2].trace_id == captured[3].trace_id
+        assert captured[0].trace_id != captured[5].trace_id
+
+        for sp in captured {
+            assert is_nonzero_hex(sp.trace_id, 32)
+            assert is_nonzero_hex(sp.span_id, 16)
+        }
+
+        let payload = encode_otlp_json("demo", captured.view_of())
+        let parsed = std.json.Value.parse(payload)?
+        assert parsed.get_view("resourceSpans") is .Some(_)
+        assert payload.contains("resourceSpans")
+        assert payload.contains("demo")
+
+        OtelRead.clear()
+        assert OtelRead.spans().is_empty()
+    }
+}
+
+test "otel telemetry converts waiting and custom events" {
+    provide { OtelMemory, OtelTelemetry("demo") } {
+        bloody.Telemetry.emit(.RunWaiting { id: "r1", step: "approve", ask: "ok?" })
+        bloody.Telemetry.emit(.Custom { run_id: "r1", kind: "note", data: "hello" })
+        let captured = OtelRead.spans()
+        assert captured.len() == 2
+        assert captured[0].name == "run.waiting"
+        assert captured[0].status == "OK"
+        assert captured[1].name == "note"
+        assert captured[1].status == "OK"
+        assert captured[0].trace_id == captured[1].trace_id
+        for sp in captured {
+            assert is_nonzero_hex(sp.trace_id, 32)
+            assert is_nonzero_hex(sp.span_id, 16)
+        }
+    }
+}
