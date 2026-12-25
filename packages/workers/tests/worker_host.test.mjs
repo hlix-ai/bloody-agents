@@ -384,4 +384,61 @@ describe("createWorkerApp", () => {
     const body = await res.json();
     assert.ok(body.length > 0, `expected probe length > 0, got ${body.length}`);
   });
+
+  it("dispatches /health and durable POST /runs/:id via JSPI when BLOOD_WASM_PATH is set", async (t) => {
+    const wasmPath = process.env.BLOOD_WASM_PATH;
+    if (!wasmPath) {
+      t.skip("BLOOD_WASM_PATH not set");
+      return;
+    }
+    if (!WebAssembly.Suspending || typeof WebAssembly.promising !== "function") {
+      t.skip("WebAssembly JSPI not supported");
+      return;
+    }
+
+    const bytes = await readFile(wasmPath);
+    const mod = await WebAssembly.compile(bytes);
+    const app = createWorkerApp(mod);
+
+    const instances = new Map();
+    const env = {
+      RUNS: {
+        idFromName(name) {
+          return name;
+        },
+        get(id) {
+          if (!instances.has(id)) {
+            const { ctx } = createMockDurableObjectCtx();
+            instances.set(id, new RunDurableObject(ctx, {}));
+          }
+          return instances.get(id);
+        },
+      },
+    };
+
+    const healthRes = await app.fetch(new Request("https://example.com/health"), env);
+    assert.equal(healthRes.status, 200);
+    assert.deepEqual(await healthRes.json(), { status: "ok" });
+
+    const runRes = await app.fetch(
+      new Request("https://example.com/runs/wasm-e2e", {
+        method: "POST",
+        body: "hello-wasm",
+      }),
+      env
+    );
+    assert.equal(runRes.status, 200);
+    const runBody = await runRes.json();
+    assert.equal(runBody.status, "done");
+    assert.equal(runBody.output, "hello-wasm");
+
+    const watchRes = await app.fetch(
+      new Request("https://example.com/runs/wasm-e2e/watch?from=0"),
+      env
+    );
+    assert.equal(watchRes.status, 200);
+    assert.match(watchRes.headers.get("content-type") ?? "", /text\/event-stream/);
+    const watchBody = await watchRes.text();
+    assert.ok(watchBody.includes("hello-wasm"), `expected watch body to include hello-wasm, got ${watchBody}`);
+  });
 });

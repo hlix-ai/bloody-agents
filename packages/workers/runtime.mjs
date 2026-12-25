@@ -168,11 +168,13 @@ function createHostInstance(wasmModule, env, onEmit) {
 
   const doPost = async (log, path, payload) => {
     const stub = stubFor(log);
-    return stub.fetch(`https://runs.internal${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    return stub.fetch(
+      new Request(`https://runs.internal${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    );
   };
 
   const imports = {
@@ -375,11 +377,13 @@ async function maybeScheduleAlarm(env, rawEnvelope, requestJson) {
     body.id.length > 0
   ) {
     const stub = env.RUNS.get(env.RUNS.idFromName(body.id));
-    await stub.fetch("https://runs.internal/schedule-alarm", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ wakeAtMs: body.wake_at_ms, requestJson }),
-    });
+    await stub.fetch(
+      new Request("https://runs.internal/schedule-alarm", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ wakeAtMs: body.wake_at_ms, requestJson }),
+      }),
+    );
   }
 }
 
