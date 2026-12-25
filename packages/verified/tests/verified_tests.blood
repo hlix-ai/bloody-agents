@@ -53,3 +53,52 @@ test "only code that compiles, passes lint and tests, and stays inside becomes v
         assert judge(GOOD, GOOD_TEST, "sub/a.blood") == "path"
     }
 }
+
+test "program verify_default accepts valid programs and refuses bad ones" {
+    provide { std.sys.Host } {
+        let good = Program {
+            name: "half-program",
+            files: [
+                File { path: "half.blood", text: GOOD.clone() },
+                File { path: "half_tests.blood", text: GOOD_TEST.clone() },
+            ],
+        }
+        let (verified, result) = Program.verify_default(good)?
+        assert verified.files().len() == 2
+        assert result.name == "half-program"
+        assert result.file_count == 2
+        assert result.tests >= 1
+
+        let bad_path = Program {
+            name: "escape",
+            files: [
+                File { path: "../half.blood", text: GOOD.clone() },
+                File { path: "half_tests.blood", text: GOOD_TEST.clone() },
+            ],
+        }
+        let path_refused = try {
+            let _ = Program.verify_default(bad_path)?
+            false
+        } catch {
+            Refused.BadPath { .. } => true,
+            _ => ?,
+        }
+        assert path_refused
+
+        let failing_test = Program {
+            name: "broken",
+            files: [
+                File { path: "half.blood", text: GOOD.clone() },
+                File { path: "half_tests.blood", text: GOOD_TEST.replace("== 2", "== 3") },
+            ],
+        }
+        let test_refused = try {
+            let _ = Program.verify_default(failing_test)?
+            false
+        } catch {
+            Refused.Tests { .. } => true,
+            _ => ?,
+        }
+        assert test_refused
+    }
+}

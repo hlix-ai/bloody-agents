@@ -1,0 +1,96 @@
+namespace bloody.sandbox
+
+priv fn check_denied(root: str, rel: str) fails { SandboxError } {
+    let denied = try {
+        let _ = resolve_scoped(root, rel)?
+        false
+    } catch {
+        SandboxError.Denied { .. } => true,
+        _ => ?,
+    }
+    assert denied
+}
+
+priv fn contains_name(names: Vec<str>, want: str) -> bool {
+    for name in names {
+        if name == want { return true }
+    }
+    false
+}
+
+test "deny all sandbox rejects every command" {
+    provide { Sandbox.DenyAll } {
+        let denied = try {
+            let _ = Sandbox.exec(ExecRequest { command: "echo", args: ["hi"] })?
+            false
+        } catch {
+            SandboxError.Denied { why } => why == "sandbox execution is disabled",
+            _ => ?,
+        }
+        assert denied
+    }
+}
+
+test "memory sandbox serves allowlisted commands and denies others" {
+    let outputs: Map<str, ExecOutput> = Map.new()
+    outputs.insert("echo", ExecOutput { code: 0, stdout: "ok\n", stderr: "" })
+    provide { Sandbox.Memory(outputs) } {
+        let out = Sandbox.exec(ExecRequest { command: "echo", args: ["ok"] })?
+        assert out == ExecOutput { code: 0, stdout: "ok\n", stderr: "" }
+
+        let denied = try {
+            let _ = Sandbox.exec(ExecRequest { command: "rm" })?
+            false
+        } catch {
+            SandboxError.Denied { .. } => true,
+            _ => ?,
+        }
+        assert denied
+    }
+}
+
+test "scoped file operations keep paths inside root" {
+    provide { std.sys.MemFs } {
+        assert resolve_scoped("ws", "notes.txt")? == "ws/notes.txt"
+        assert resolve_scoped("ws", "sub/a.txt")? == "ws/sub/a.txt"
+
+        check_denied("ws", "")?
+        check_denied("ws", "../etc/passwd")?
+        check_denied("ws", "/etc/passwd")?
+        check_denied("ws", "a\\b")?
+        check_denied("ws", "sub/../other")?
+
+        let nul_bytes = std.bytes.Bytes.new()
+        nul_bytes.push_byte(97u8)
+        nul_bytes.push_byte(0u8)
+        nul_bytes.push_byte(98u8)
+        check_denied("ws", std.bytes.Bytes.into_str_lossy(move nul_bytes))?
+
+        write_scoped("ws", "notes.txt", "hello")?
+        write_scoped("ws", "sub/a.txt", "nested")?
+        assert read_scoped("ws", "notes.txt")? == "hello"
+        assert read_scoped("ws", "sub/a.txt")? == "nested"
+
+        let root_entries = list_scoped("ws", "")?
+        assert root_entries.len() == 2
+        assert contains_name(root_entries, "notes.txt")
+        assert contains_name(root_entries, "sub")
+
+        let dot_entries = list_scoped("ws", ".")?
+        assert dot_entries.len() == 2
+        assert contains_name(dot_entries, "notes.txt")
+        assert contains_name(dot_entries, "sub")
+
+        let sub_entries = list_scoped("ws", "sub")?
+        assert sub_entries == ["a.txt"]
+
+        let missing = try {
+            let _ = read_scoped("ws", "missing.txt")?
+            false
+        } catch {
+            SandboxError.NotFound { .. } => true,
+            _ => ?,
+        }
+        assert missing
+    }
+}

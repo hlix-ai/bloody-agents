@@ -1,0 +1,6 @@
+/// Sandbox execution interface and workspace-jailed file tools for agents.
+Package {
+    name: "bloody.sandbox"
+    caps: [.Fs]
+    deps: [Dep { name: "bloody", caps: [] }]
+}
