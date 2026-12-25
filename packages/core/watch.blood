@@ -1,0 +1,49 @@
+/// Resumable reads over a run's append-only log.
+namespace bloody
+
+/// A decoded entry from a run log with its zero-based index.
+@derive(Eq, Show, std.Json)
+pub struct LogRecord { pub index: u64, pub step: str, pub output: str }
+
+/// Reads decoded entries for run `id` starting at zero-based index `from`.
+pub fn watch(id: str, from: u64) -> Vec<LogRecord> needs { Storage } fails { Error } {
+    let lines = try { Storage.open(id)? } catch { error => fail Error.Storage { error } }
+    let records: Vec<LogRecord> = []
+    let bad_why: Option<str> = .None
+    if from < lines.len() {
+        for idx in from..lines.len() {
+            match decode_log_record(idx, lines[idx].clone()) {
+                .Ok(record) => records.push(record),
+                .Err(why) => {
+                    bad_why = .Some(why)
+                    break
+                },
+            }
+        }
+    }
+    Storage.close(id)
+    if bad_why is .Some(why) { fail Error.Unreadable { step: "", why } }
+    records
+}
+
+priv fn decode_log_record(index: u64, line: str) -> Result<LogRecord, str> {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(line)
+    match parsed {
+        .Err(bad) => .Err("$bad"),
+        .Ok(val) => {
+            let .Some(step_val) = val.get_view("step") else {
+                return .Err("missing step field")
+            }
+            let .Some(step) = step_val.as_str() else {
+                return .Err("step field is not a string")
+            }
+            let .Some(out_val) = val.get_view("out") else {
+                return .Err("missing out field")
+            }
+            let .Some(output) = out_val.as_str() else {
+                return .Err("out field is not a string")
+            }
+            .Ok(LogRecord { index, step, output })
+        },
+    }
+}

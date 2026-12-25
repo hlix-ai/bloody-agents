@@ -8,6 +8,8 @@ pub linear struct Run { pub id: str, priv state: std.sync.Mutex<State> }
 pub enum Error {
     /// Not a fault: the run stops here until someone calls `answer`. `ask` is the question for them.
     Waiting { name: str, ask: str },
+    /// Not a fault: the run sleeps until `until_ms`.
+    Sleeping { name: str, until_ms: u64 },
     /// Two steps of one run have this name, so the log can't tell them apart.
     SameName { step: str },
     /// The log holds something this code can't read.
@@ -87,6 +89,19 @@ pub fn Run.wait_for<T: std.Json>(r: Run, name: str, ask: str) -> T fails { Error
     fail Error.Waiting { name: scoped_name(r, name), ask: ask.clone() }
 }
 
+/// Sleeps until `now_ms >= wake_at_ms`. Once saved, replays complete immediately even if the clock moves back.
+pub fn Run.sleep_until_at(r: Run, name: str, wake_at_ms: u64, now_ms: u64) needs { Storage } fails { Error } {
+    if r.saved<bool>(name)? is .Some(_) { return }
+    if now_ms < wake_at_ms { fail Error.Sleeping { name: scoped_name(r, name), until_ms: wake_at_ms } }
+    r.save(name, true)?
+}
+
+/// Sleeps until `std.sys.Clock.now()` reaches `wake_at_ms` (epoch milliseconds).
+pub fn Run.sleep_until(r: Run, name: str, wake_at_ms: u64) needs { Storage, std.sys.Clock } fails { Error } {
+    let now_ms = std.sys.Clock.now() / 1_000_000u64
+    r.sleep_until_at(name, wake_at_ms, now_ms)?
+}
+
 /// Answers a run that waits. False if someone already did.
 pub fn answer<T: std.Json>(id: str, name: str, value: T) -> bool needs { Storage } fails { Error } {
     let r = open(id)?
@@ -116,6 +131,14 @@ pub fn Run.child<T>(r: Run, name: str, body: Run -> T fails E) -> T fails { Erro
     r.state.with { mut s => s.prefix.push(name.clone()) }
     defer pop_prefix(r)
     body(r)?
+}
+
+/// Durably mints and saves a deterministic background child run ID for `name`.
+pub fn Run.spawn_id(r: Run, name: str) -> str needs { Storage } fails { Error } {
+    if r.saved<str>(name)? is .Some(saved_id) { return saved_id }
+    let child_id = "${r.id}/${scoped_name(r, name)}"
+    r.save(name, child_id)?
+    child_id
 }
 
 /// Runs one saved step for each item in order, named `"$name/$i"`.
