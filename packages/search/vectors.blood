@@ -1,0 +1,159 @@
+/// Vector document storage, cosine similarity and an in-memory vector store.
+namespace bloody.search
+
+@derive(Eq, Show, std.Json)
+pub struct VectorDoc {
+    pub id: str,
+    pub text: str,
+    pub vector: Vec<f64>,
+    pub metadata: str = "",
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Hit {
+    pub id: str,
+    pub text: str,
+    pub score: f64,
+    pub metadata: str = "",
+}
+
+/// Computes cosine similarity between `a` and `b`, returning `0.0` for mismatched, empty or zero-norm vectors.
+pub fn cosine_similarity(a: [f64], b: [f64]) -> f64 {
+    if a.is_empty() || a.len() != b.len() { return 0.0 }
+    let dot: f64 = 0.0
+    let norm_a: f64 = 0.0
+    let norm_b: f64 = 0.0
+    for i in 0..a.len() {
+        let av = a[i]
+        let bv = b[i]
+        dot += av * bv
+        norm_a += av * av
+        norm_b += bv * bv
+    }
+    let denom = sqrt_f64(norm_a) * sqrt_f64(norm_b)
+    if denom == 0.0 { return 0.0 }
+    dot / denom
+}
+
+/// Stores and searches dense vectors partitioned by namespace.
+pub shareable service Vectors {
+    fn upsert(namespace_id: str, doc: VectorDoc)
+    fn search(namespace_id: str, query: [f64], top_k: u64) -> Vec<Hit>
+    fn delete(namespace_id: str, id: str) -> bool
+}
+
+/// Keeps vector documents in memory, grouped by namespace.
+pub layer Vectors.Memory: Vectors {
+    let store: std.sync.Mutex<Map<str, Vec<VectorDoc>>> = std.sync.Mutex.new(Map.new())
+    fn upsert(namespace_id: str, doc: VectorDoc) {
+        store.with { mut s =>
+            let docs = s.get_cloned(namespace_id) ?? []
+            let next: Vec<VectorDoc> = []
+            for existing in docs {
+                if existing.id != doc.id {
+                    next.push(existing.clone())
+                }
+            }
+            next.push(doc.clone())
+            s.insert(namespace_id.clone(), next)
+        }
+    }
+    fn search(namespace_id: str, query: [f64], top_k: u64) -> Vec<Hit> {
+        if top_k == 0 { return [] }
+        let docs: Vec<VectorDoc> = store.with { s => s.get_cloned(namespace_id) ?? [] }
+        let scored: Vec<Hit> = []
+        for doc in docs {
+            scored.push(Hit {
+                id: doc.id.clone(),
+                text: doc.text.clone(),
+                score: cosine_similarity(query, doc.vector),
+                metadata: doc.metadata.clone(),
+            })
+        }
+        sort_hits_desc(scored, top_k)
+    }
+    fn delete(namespace_id: str, id: str) -> bool {
+        store.with { mut s =>
+            let docs = s.get_cloned(namespace_id) ?? []
+            let next: Vec<VectorDoc> = []
+            let removed = false
+            for existing in docs {
+                if existing.id == id {
+                    removed = true
+                } else {
+                    next.push(existing.clone())
+                }
+            }
+            if removed {
+                s.insert(namespace_id.clone(), next)
+            }
+            removed
+        }
+    }
+}
+
+priv fn sqrt_f64(x: f64) -> f64 {
+    if !(x > 0.0) { return 0.0 }
+    let v = x
+    let scale: f64 = 1.0
+    loop {
+        if v < 4.0 { break }
+        let halved = v / 4.0
+        if halved == v { return x }
+        v = halved
+        scale *= 2.0
+    }
+    loop {
+        if v >= 0.25 { break }
+        v *= 4.0
+        scale *= 0.5
+    }
+    let guess = 0.5 * (v + 1.0)
+    for _i in 0..10 {
+        guess = 0.5 * (guess + v / guess)
+    }
+    guess * scale
+}
+
+priv fn u64_to_f64(n: u64) -> f64 {
+    let acc: f64 = 0.0
+    let bit: f64 = 1.0
+    let rem = n
+    loop {
+        if rem == 0 { break }
+        if (rem & 1u64) != 0u64 { acc += bit }
+        bit *= 2.0
+        rem >>= 1u64
+    }
+    acc
+}
+
+priv fn sort_hits_desc(hits: [Hit], top_k: u64) -> Vec<Hit> {
+    if top_k == 0 || hits.is_empty() { return [] }
+    let limit = if top_k < hits.len() { top_k } else { hits.len() }
+    let remaining: Vec<Hit> = []
+    for h in hits {
+        remaining.push(h.clone())
+    }
+    let out: Vec<Hit> = Vec.with_capacity(limit)
+    for _i in 0..limit {
+        let best_idx: u64 = 0
+        let best_score = remaining[0].score
+        for j in 1..remaining.len() {
+            let s = remaining[j].score
+            if s > best_score {
+                best_idx = j
+                best_score = s
+            }
+        }
+        out.push(remaining[best_idx].clone())
+        let next: Vec<Hit> = []
+        for j in 0..remaining.len() {
+            if j != best_idx {
+                next.push(remaining[j].clone())
+            }
+        }
+        remaining = next
+    }
+    out
+}

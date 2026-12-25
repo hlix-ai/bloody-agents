@@ -1,0 +1,155 @@
+namespace bloody.search
+
+priv fn approx_eq(a: f64, b: f64, tol: f64) -> bool {
+    let diff = if a >= b { a - b } else { b - a }
+    diff <= tol
+}
+
+test "cosine_similarity handles identical, orthogonal, opposite, empty and mismatched vectors" {
+    assert approx_eq(cosine_similarity([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]), 1.0, 0.000001)
+    assert approx_eq(cosine_similarity([1.0, 0.0], [0.0, 1.0]), 0.0, 0.000001)
+    assert approx_eq(cosine_similarity([1.0, 0.0], [-1.0, 0.0]), -1.0, 0.000001)
+    assert cosine_similarity([], []) == 0.0
+    assert cosine_similarity([1.0, 2.0], [1.0]) == 0.0
+    assert cosine_similarity([0.0, 0.0], [1.0, 2.0]) == 0.0
+    assert cosine_similarity([1.0, 2.0], [0.0, 0.0]) == 0.0
+}
+
+test "Vectors.Memory supports upsert overwrite, ordering, top_k, namespace isolation and delete" {
+    provide { Vectors.Memory } {
+        Vectors.upsert("ns-a", VectorDoc { id: "d1", text: "low", vector: [0.0, 1.0], metadata: "m1" })
+        Vectors.upsert("ns-a", VectorDoc { id: "d2", text: "mid", vector: [1.0, 1.0], metadata: "m2" })
+        Vectors.upsert("ns-a", VectorDoc { id: "d3", text: "high", vector: [1.0, 0.0], metadata: "m3" })
+        Vectors.upsert("ns-b", VectorDoc { id: "other", text: "isolated", vector: [1.0, 0.0] })
+
+        let ranked = Vectors.search("ns-a", [1.0, 0.0], 2)
+        assert ranked.len() == 2
+        assert ranked[0].id == "d3"
+        assert ranked[1].id == "d2"
+        assert ranked[0].metadata == "m3"
+        assert approx_eq(ranked[0].score, 1.0, 0.000001)
+        assert Vectors.search("ns-a", [1.0, 0.0], 0).is_empty()
+
+        Vectors.upsert("ns-a", VectorDoc { id: "d1", text: "replaced", vector: [1.0, 0.0], metadata: "m1-new" })
+        let after_overwrite = Vectors.search("ns-a", [1.0, 0.0], 10)
+        assert after_overwrite.len() == 3
+        let found_replaced = false
+        for hit in after_overwrite {
+            if hit.id == "d1" {
+                assert hit.text == "replaced"
+                assert hit.metadata == "m1-new"
+                assert approx_eq(hit.score, 1.0, 0.000001)
+                found_replaced = true
+            }
+        }
+        assert found_replaced
+
+        assert Vectors.delete("ns-a", "d3")
+        assert !Vectors.delete("ns-a", "d3")
+        assert !Vectors.delete("ns-a", "missing")
+        let remaining = Vectors.search("ns-a", [1.0, 0.0], 10)
+        assert remaining.len() == 2
+        assert Vectors.search("ns-b", [1.0, 0.0], 10).len() == 1
+    }
+}
+
+test "Embedder.Hash is deterministic, normalized and favors related text" {
+    provide { Embedder.Hash(128) } {
+        let a1 = Embedder.embed("Billing refund policy for cancelled orders")
+        let a2 = Embedder.embed("Billing refund policy for cancelled orders")
+        assert a1.len() == 128
+        assert a1 == a2
+        assert approx_eq(cosine_similarity(a1, a1), 1.0, 0.000001)
+
+        let related = Embedder.embed("Refund policy for billing cancellation")
+        let unrelated = Embedder.embed("Quantum chromodynamics lattice simulation")
+        assert cosine_similarity(a1, related) > cosine_similarity(a1, unrelated)
+
+        let empty_vec = Embedder.embed("   !!!   ")
+        assert empty_vec.len() == 128
+        assert cosine_similarity(empty_vec, empty_vec) == 0.0
+    }
+    provide { Embedder.Hash(0) } {
+        assert Embedder.embed("hello").is_empty()
+    }
+}
+
+test "split creates overlapping chunks and handles UTF-8 boundaries safely" {
+    assert split("", 10, 2).is_empty()
+    assert split("   ", 10, 2).is_empty()
+    assert split("hello world", 0, 0).is_empty()
+    assert split("hello world", 50, 10) == ["hello world"]
+
+    let chunks = split("alpha beta gamma delta epsilon", 11, 5)
+    assert chunks.len() == 5
+    assert chunks[0] == "alpha beta"
+    assert chunks[1] == "beta gamma"
+    assert chunks[2] == "gamma delta"
+    assert chunks[3] == "delta"
+    assert chunks[4] == "epsilon"
+
+    let clamped = split("one two three", 7, 10)
+    assert !clamped.is_empty()
+
+    let accented = split("café résumé naïve über", 14, 6)
+    assert accented.len() >= 2
+    assert accented[0].contains("café")
+
+    let cjk = split("日本語テスト文字列", 7, 3)
+    assert cjk.len() >= 2
+    let tiny = split("日本語", 2, 0)
+    assert tiny == ["日", "本", "語"]
+}
+
+test "index_document and query index chunks and retrieve relevant content" {
+    provide { Vectors.Memory, Embedder.Hash(128) } {
+        let count = index_document(
+            "docs",
+            "policy",
+            "Customers can request a refund within thirty days of purchase. Shipping takes three business days for domestic orders. Hardware warranty covers manufacturing defects for one year.",
+            65,
+            10,
+        )
+        assert count >= 2
+        let hits = query("docs", "refund thirty days", 2)
+        assert !hits.is_empty()
+        assert hits[0].id.starts_with("policy#")
+        assert hits[0].metadata == "policy"
+        assert hits[0].text.contains("refund")
+        assert query("other-docs", "refund", 2).is_empty()
+    }
+}
+
+test "rerank blends vector and lexical scores and honors top_k" {
+    assert rerank("refund", [], 3).is_empty()
+    let hits: Vec<Hit> = [
+        Hit { id: "vec-only", text: "shipping carrier delay notice", score: 0.80 },
+        Hit { id: "lex-match", text: "refund policy approved", score: 0.70 },
+        Hit { id: "partial", text: "refund pending", score: 0.60 },
+    ]
+    let ranked = rerank("refund policy", hits, 2)
+    assert ranked.len() == 2
+    assert ranked[0].id == "lex-match"
+    assert approx_eq(ranked[0].score, 0.7 * 0.70 + 0.3 * 1.0, 0.000001)
+    assert ranked[1].id == "partial"
+    assert approx_eq(ranked[1].score, 0.7 * 0.60 + 0.3 * 0.5, 0.000001)
+    assert rerank("refund policy", hits, 0).is_empty()
+}
+
+test "Recall remembers and searches messages isolated by thread" {
+    provide { Vectors.Memory, Embedder.Hash(128) } {
+        Recall.remember("t-1", "m-1", "We deploy the API on Cloudflare Workers")
+        Recall.remember("t-1", "m-2", "Quarterly budget review happens on Friday")
+        Recall.remember("t-2", "m-3", "We deploy the API using containers in another thread")
+
+        let hits = Recall.search("t-1", "Cloudflare Workers deployment", 1)
+        assert hits.len() == 1
+        assert hits[0].id == "m-1"
+        assert hits[0].metadata == "t-1"
+
+        let other = Recall.search("t-2", "Cloudflare", 5)
+        assert other.len() == 1
+        assert other[0].id == "m-3"
+        assert Recall.search("t-empty", "anything", 5).is_empty()
+    }
+}
