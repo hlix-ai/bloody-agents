@@ -1,9 +1,32 @@
-<!-- hlix-site-header -->
-<p align="left">
-  <a href="https://agents.hlix.ai"><img src="site/assets/agents-logo.svg" alt="bloody-agents" height="48" /></a>
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/agents-logo.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="site/assets/agents-logo-light.svg" />
+  <img src="site/assets/agents-logo-light.svg" alt="bloody-agents" height="64" />
+</picture>
+
+<p><strong>Durable agents, workflows, and graphs for Blood — append-only replay logs, human approvals, and explicit capabilities.</strong></p>
+
+<p>
+  [![docs](https://img.shields.io/badge/docs-agents.hlix.ai-E40017?style=flat-square)](https://agents.hlix.ai)
+  [![Blood](https://img.shields.io/badge/Blood-0.0.23+-FF7A00?style=flat-square)](https://github.com/anomalyco/blood)
+  [![CI](https://img.shields.io/github/actions/workflow/status/hlix-ai/bloody-agents/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/hlix-ai/bloody-agents/actions/workflows/ci.yml)
+  [![blood--scanner](https://img.shields.io/badge/blood--scanner-83%2F100%20B-FFCC00?style=flat-square)](https://agents.hlix.ai)
+  [![license](https://img.shields.io/badge/license-MIT-0B0B0C?style=flat-square)](LICENSE)
 </p>
 
-[![Website](https://img.shields.io/badge/docs-agents.hlix.ai-E40017?style=flat-square)](https://agents.hlix.ai) [![Built by hlix.ai](https://img.shields.io/badge/by-hlix.ai-0B0B0C?style=flat-square)](https://hlix.ai)
+<p>
+  [Quick start](#quick-start) ·
+  [Packages](#packages) ·
+  [Examples](#examples) ·
+  [Security](#security) ·
+  [Docs](https://agents.hlix.ai/#docs) ·
+  [Blood Stack](#part-of-the-hlix-open-source-blood-stack)
+</p>
+
+</div>
+
 # bloody-agents
 
 Durable agents, workflows, and graphs for [Blood](https://github.com/anomalyco/blood). The same application code runs in a native Blood program and in Cloudflare Workers, Vercel, Netlify, and Deno edge runtimes.
@@ -192,3 +215,13 @@ Blood is pre-alpha software and its native TLS implementation has not been audit
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Part of the Hlix Open-Source Blood Stack
+
+| Project | What it does | Docs | Source |
+| --- | --- | --- | --- |
+| **plasma** | Blood-native web framework with compile-time DI, OpenAPI 3.1, async HTTP/1.1 keep-alive, and Cloudflare Workers Wasm | [plasma.hlix.ai](https://plasma.hlix.ai) | [hlix-ai/plasma](https://github.com/hlix-ai/plasma) |
+| **bloody-agents** | Durable serverless agent runtime with append-only replay logs, human approvals, and explicit capabilities | [agents.hlix.ai](https://agents.hlix.ai) | [hlix-ai/bloody-agents](https://github.com/hlix-ai/bloody-agents) |
+| **bloody-checks** | Incremental content-hashed verification runner and native Blood policy scanner | [checks.hlix.ai](https://checks.hlix.ai) | [hlix-ai/bloody-checks](https://github.com/hlix-ai/bloody-checks) |
+
+Built in Blood by [hlix.ai](https://hlix.ai).
