@@ -1,28 +1,34 @@
 # Contributing
 
-Thank you for helping. You don't need to know Blood well: `blood guide` teaches the language, and the compiler explains its errors.
+Thank you for contributing to `bloody-agents`. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design overview and [AGENTS.md](AGENTS.md) for technical repository rules.
 
-> **Status: design.** `packages/` isn't here yet. Right now the most useful thing is to read [ARCHITECTURE.md](ARCHITECTURE.md) and open an issue where you disagree.
+## Getting started
 
-## Start
-
-1. Install Blood 0.0.20 from [its releases](https://github.com/anomalyco/blood/releases).
-2. Get the code and run the tests:
+1. Install **Blood 0.0.23+** from [its releases](https://github.com/anomalyco/blood/releases) (run `blood update` to stay current).
+2. Clone the repository and run the checks:
 
 ```sh
 git clone https://github.com/hlix-ai/bloody-agents.git
 cd bloody-agents
+blood check
 blood test
 ```
 
-You need no API key and no account. If the tests don't pass on a fresh copy, that's a bug: please open an issue.
+No API key or external account is required. If tests fail on a clean checkout, please open an issue.
 
-## Send a change
+For changes to the TypeScript client SDK (`packages/client-ts`), run:
 
-1. For anything bigger than a small fix, open an issue first. It's sad to turn down finished work.
-2. Write a test that fails.
-3. Make it pass.
-4. Run the three checks:
+```sh
+cd packages/client-ts
+npm test
+```
+
+## Submitting a change
+
+1. For changes larger than a small fix, open an issue first to confirm scope.
+2. Add a failing test under `<package>/tests/*_tests.blood`.
+3. Implement the fix or feature.
+4. Run all three verification commands:
 
 ```sh
 blood check
@@ -30,18 +36,18 @@ blood lint packages/<name>
 blood test
 ```
 
-5. Commit in small steps with [conventional commits](https://www.conventionalcommits.org), such as `fix: close the log when a step fails`.
-6. Open a pull request. Say what changes for a user, and what you ran.
+5. Commit in small steps using [conventional commits](https://www.conventionalcommits.org), such as `fix: close the log when a step fails`.
+6. Open a pull request describing the user-facing change and the checks you ran.
 
-We look at three things: is it right, is it needed, and is it simple? A short change that does one thing gets in fastest.
+Changes are reviewed for correctness, necessity, and simplicity. Short, focused pull requests are easiest to review.
 
-## Add a storage
+## Adding a storage plug-in
 
-This is the best first contribution, and it's three functions.
+A storage plug-in implements three functions: `open`, `append`, and `close`.
 
-1. Make `packages/<name>` with a `package.blood`. Give it only the powers it needs.
-2. Write a layer for `bloody.Storage`: `open`, `append` and `close`.
-3. Test it with the shared tests:
+1. Create `packages/<name>` with a `package.blood` declaring only the capabilities it needs.
+2. Implement a `layer` for `bloody.Storage` (or a `bloody.sql.SqlDriver` if targeting a SQL database).
+3. Run the shared conformance suite in `packages/<name>/tests/`:
 
 ```blood
 test "my storage keeps every rule" {
@@ -49,49 +55,55 @@ test "my storage keeps every rule" {
 }
 ```
 
-4. Get these right. The shared tests can't see all of them:
-   - `append` must check the entry number and write in **one** action. Reading first and writing after lets two requests win.
-   - The lock must open by itself when its owner dies.
-   - An ID can hold anything, such as `../x`. Encode it before you use it in a path or a query.
-5. Say in its README what happens when two requests come at once, and what it costs.
+4. Ensure these guarantees (the conformance suite cannot verify every deployment failure mode):
+   - `append` checks the expected sequence index and writes **atomically**. Reading first and writing second allows concurrent writers to both succeed.
+   - Stale locks can be recovered safely when a writer dies (either automatically or via an explicit unlock function).
+   - Run IDs are treated as untrusted input and encoded or parameterized before being used in paths or queries.
+5. Document concurrency behavior, recovery, and storage cost in `packages/<name>/README.md`.
 
-A storage that can't promise one winner, such as Cloudflare KV, can't keep runs.
+Storage backends that cannot enforce single-writer atomic appends (such as eventually consistent key-value stores) are not suitable for run logs.
 
-## Add something else
+## Other contributions
 
-| To add | Do this |
+| Contribution | Approach |
 | --- | --- |
-| A model provider | Add it to [Type O](https://github.com/oorestisime/type-o), so everyone gets it |
-| A filter or a limit for models | A layer that wraps `ai.Models` |
-| A place to run, such as Deno | A new host package. The core doesn't change |
-| A score | A function that returns a number from 0 to 1, and a test with a good and a bad answer |
-| An example | A folder in `examples/` that runs with `ai.Fake` and shows one idea |
+| Model provider | Contribute to [Type O](https://github.com/oorestisime/type-o) so all Blood projects benefit |
+| Model filter, guardrail, or fallback | Add a `layer` wrapping `ai.Models` |
+| SQL backend | Implement `bloody.sql.SqlDriver` for `PostgresStorage` or `D1Storage` |
+| Trace exporter | Implement `bloody.otel.SpanExporter` |
+| Vector store or embedder | Implement `bloody.search.Vectors` or `bloody.search.Embedder` |
+| Sandbox backend | Implement `bloody.sandbox.Sandbox` |
+| MCP transport | Implement `bloody.mcp.McpTransport` |
+| Runtime host or deployer | Add an adapter under `packages/workers/deployers/` or a new host package without changing `packages/core` |
+| Scorer | Add a pure function returning `0.0..=1.0` with passing and failing test cases |
+| Example | Add a folder under `examples/` that runs offline with `ai.Fake` |
 
-## Code written with AI
+## Review standards
 
-It's welcome, with the same rules as any other code.
+All contributions follow the same standards:
 
-- You read it and you can explain it. "The model wrote it" doesn't answer a review question.
-- It passes the same checks. That's what they are for.
-- Point your agent at [AGENTS.md](AGENTS.md). It has the traps that models fall into.
+- You have read the change and can explain how it works.
+- It passes `blood check`, `blood lint packages/<name>`, and `blood test`.
+- Tests live in `<package>/tests/*_tests.blood` and fail without the change.
+- Follow the conventions and Blood constraints documented in [AGENTS.md](AGENTS.md).
 
-## Old runs must still open
+## Log compatibility
 
-People will have runs that wait for weeks. So:
+Runs may remain paused for days or weeks, so older logs must stay readable:
 
-- Each log entry has a format number. A new format gets a new number, and the old one is still read.
-- `packages/core/old_runs/` keeps real logs from each release, and a test opens all of them. Add to it, never edit it.
+- Each entry carries a version field `v`. Format changes require a new version while retaining decoding support for older versions.
+- `packages/core/old_runs/` stores fixture logs from previous formats (such as `v1_refund.jsonl`), verified by compatibility tests. Add new fixtures; never edit existing ones.
 
-## Versions
+## Versioning
 
-Before 1.0, a minor version (0.1 to 0.2) may change the API, and the changelog says how to move. A patch version never does. Log entries stay readable in both.
+Before 1.0, minor releases (`0.1` to `0.2` to `0.3`) may change public APIs with migration notes in the changelog. Patch releases preserve API compatibility. Existing log entries remain readable across both.
 
 ## Security
 
-Please don't open a public issue. Use **Report a vulnerability** in the Security tab of the repository.
+Do not open public issues for security vulnerabilities. Use **Report a vulnerability** in the repository's Security tab.
 
-Blood's own TLS hasn't been audited. On Cloudflare we don't use it. In a normal Blood program, model calls do use it, so don't send anything over it that you can't afford to leak.
+Blood's native TLS implementation is pre-alpha and has not been audited. On Cloudflare Workers and other edge hosts, outbound HTTPS terminates TLS via `fetch`. In native Blood programs, live model calls use Blood's native TLS stack.
 
 ## License
 
-MIT. By sending a change, you agree that it has the same license.
+MIT. By contributing, you agree that your contribution is licensed under MIT.

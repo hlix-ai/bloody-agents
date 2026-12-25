@@ -1,160 +1,160 @@
-# Every Mastra feature, and our name for it
+# Feature Matrix
 
-Taken from the [Mastra docs](https://mastra.ai/docs) as they were on 23 December 2026 (version 1.92 alpha). Names can still change before 0.1.
+Comparison of features from the [Mastra documentation](https://mastra.ai/docs) with their equivalents and status in `bloody-agents`.
 
-**When** means:
+**Status key:**
 
 | Mark | Meaning |
 | --- | --- |
-| **Tried** | Ran in our test project. Comes in 0.1 |
-| 0.1, 0.2, 0.3 | The version we plan it for |
-| Later | We want it, but it has no date |
-| Not needed | Plain Blood or another part already does it |
-| No | We won't build it |
+| **0.1**, **0.2**, **0.3** | Implemented and shipped in that release |
+| Later | Desired, not yet scheduled |
+| Not needed | Handled directly by Blood or Type O |
+| No | Out of scope |
 
-How we name things: a plain word, no `create`, no `Bloody` in front. If Blood or Type O has a word for it, we use that word.
+Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood and Type O terminology where it exists.
 
 ## Agents
 
-| Mastra | What it does | In bloody-agents | When |
+| Mastra | Purpose | In bloody-agents | Status |
 | --- | --- | --- | --- |
-| `new Agent()` | Says what an agent is | `Agent { name, instructions }` | **Tried** |
-| `agent.generate()` | Asks, uses tools, answers | `agent.generate<Tool>(r, model, input)` | **Tried** |
-| `createTool()` | A function the model can call | One variant of your `Tool` enum | **Tried** |
-| `maxSteps` | Stops an agent that goes on forever | `Agent.max_steps` | **Tried** |
-| Tool approval | A person says yes first | `r.wait_for<bool>()` in the tool | **Tried** |
-| Durable agents | Goes on after a crash | Every agent | **Tried** |
-| `agent.stream()` | Sends the answer in pieces | `agent.stream<Tool>()` | 0.1 |
-| Structured output | Returns a typed value | `agent.generate_object<T>()` | 0.1 |
-| Parallel tool calls | Runs tools at the same time | Automatic. One by one on Workers | 0.1 |
-| Dynamic configuration | Other instructions or model per request | Not needed: an `Agent` is data, so build it per request | 0.1 |
-| Subagents, agents as tools | One agent asks another | `helper.generate()` in a tool, inside `r.child()` | 0.1 |
-| Agent networks | Old way to route between agents | No: Mastra dropped it too | No |
-| Classifier | Picks one of a few answers | `agent.generate_object<YourEnum>()` | 0.1 |
-| Processors | Change messages on the way in or out | A layer around `ai.Models` | 0.1 |
-| Guardrails | Block attacks, private data, bad words | `Guard.Injection`, `Guard.Private`, `Guard.Moderate` | 0.2 |
-| Cost limits | Stop at a budget | `Budget(cents)` | 0.2 |
-| Response caching | Don't pay twice for the same question | `Cached` | 0.2 |
-| Model fallback | Try another model | `ai.Retry` (0.1), `Fallback` | 0.2 |
-| Skills | Instructions an agent loads when needed | `Skill` | 0.2 |
-| Goals | Works until a judge is happy | `agent.pursue(goal)` | 0.2 |
-| Code mode | The model writes one program that calls tools | `Program`, checked by the gate first | 0.3 |
-| Voice | Speaks and listens | `bloody.voice` | Later |
-| Browser | Uses web pages | `bloody.browser` | Later |
-| Channels | Slack, Discord, Telegram, Teams | `bloody.slack` and so on | Later |
+| `new Agent()` | Defines an agent | `Agent { name, instructions }` | **0.1** |
+| `agent.generate()` | Runs prompt and tool loop | `agent.generate<Tool>(r, model, input)` | **0.1** |
+| `createTool()` | Function callable by a model | Variant of your `Tool` enum | **0.1** |
+| `maxSteps` | Stops runaway tool loops | `Agent.max_steps` | **0.1** |
+| Tool approval | Human sign-off before execution | `r.wait_for<bool>()` inside the tool arm | **0.1** |
+| Durable agents | Resumes after process failure | Every agent runs inside `bloody.Run` | **0.1** |
+| `agent.stream()` | Streams model events | `agent.stream<Tool>()` | **0.1** |
+| Structured output | Returns a typed value | `agent.generate_object<O>()` | **0.1** |
+| Parallel tool calls | Executes tools concurrently | `agent.generate_parallel<Tool>()` (sequential on Workers) | **0.1** |
+| Dynamic configuration | Per-request instructions or model | Not needed: `Agent` is plain data | **0.1** |
+| Subagents / agents as tools | One agent invokes another | `helper.generate()` inside `r.child()` | **0.1** |
+| Agent networks | Legacy agent routing | No | No |
+| Classifier | Picks one variant from a fixed set | `agent.generate_object<YourEnum>()` | **0.1** |
+| Processors | Transforms messages in/out | Layer wrapping `ai.Models` (e.g. `Redact`) | **0.1** |
+| Guardrails | Injection, privacy, moderation checks | `Guard.Injection`, `Guard.Private`, `Guard.Moderate` | **0.2** |
+| Cost / token limits | Caps total spend | `Budget(max_tokens)` | **0.1** |
+| Response caching | Avoids repeating identical model calls | `Cached` | **0.1** |
+| Model telemetry | Emits call/usage events | `Observe` | **0.1** |
+| Model fallback | Tries a backup model | `ai.Retry` (`0.1`), `Fallback` (`0.2`) | **0.2** |
+| Skills | On-demand instructions | `Skill` (`Skill.select`, `Agent.with_skills`) | **0.2** |
+| Goals | Loops until an evaluator accepts | `Goal`, `agent.pursue(goal)` | **0.2** |
+| Code mode | Model writes a program calling tools | `Program`, gated by `bloody.verified` | **0.3** |
+| Voice | Speech input/output | `bloody.voice` | Later |
+| Browser | Web automation | `bloody.browser` | Later |
+| Channels | Slack, Discord, Telegram, Teams | Channel packages | Later |
 
 ## Workflows and graphs
 
-| Mastra | What it does | In bloody-agents | When |
+| Mastra | Purpose | In bloody-agents | Status |
 | --- | --- | --- | --- |
-| `createWorkflow()` | A piece of work with steps | `bloody.run(id) { r => ... }` | **Tried** |
-| `createStep()`, `.then()` | One saved step | `r.step("name") { ... }` | **Tried** |
-| `.branch()` | Picks a path | `if` and `match` | **Tried** |
-| `.dowhile()`, `.dountil()` | Repeats | `loop` | **Tried** |
-| `.map()` | Changes data between steps | Not needed: a line of Blood | **Tried** |
-| The workflow graph | Shows and follows a path | `r.graph("name", start) { node => ... }` | **Tried** |
-| `suspend()`, `resume()` | Waits for a person | `r.wait_for<T>()`, `bloody.answer()` | **Tried** |
-| Snapshots | Keep the state of a run | The log | **Tried** |
-| Restart after a crash | Goes on with a broken run | `bloody.run` with the same ID | **Tried** |
-| `bail()` | Stops early with a result | `return` | **Tried** |
-| Workflow state | Values all steps can see | Not needed: variables, or the data in a node | **Tried** |
-| `.parallel()` | Different steps at once | `r.all { ... }` | 0.1 |
-| `.foreach()` | One step for each item | `r.each(items) { ... }` | 0.1 |
-| Retries | Tries again after an error | `r.step_with("name", .{ tries: 3 })` | 0.1 |
-| Timeouts | Gives up after some time | `r.step_with("name", .{ timeout })` | 0.1 |
-| Nested workflows | A workflow in a workflow | `r.child("name") { r => ... }` | 0.1 |
-| `onFinish`, `onError` | Do something at the end | Not needed: the next line, or `catch` | 0.1 |
-| Workflow streaming | Shows steps as they happen | `bloody.Telemetry` | 0.1 |
-| `sleep()` | Waits for a time | `r.sleep_until("name", time)` | 0.2 |
-| Schedules | Starts at fixed times | `Schedule`, with Cloudflare Cron or your own cron | 0.2 |
-| Time travel | Runs again from an old step | `bloody.fork(id, step)` | 0.2 |
-| Background tasks | A slow tool that doesn't block | `r.child` that goes on in its own request | 0.2 |
-| Signals | Sends news to a run that works | `bloody.send(id, message)` | 0.2 |
-| Workflows from JSON | Makes a workflow without code | Later | Later |
-| Inngest and Temporal runners | Another service keeps the run safe | Not needed: the log does it | No |
+| `createWorkflow()` | Defines a multi-step flow | `bloody.run(id) { r => ... }` | **0.1** |
+| `createStep()`, `.then()` | One durable step | `r.step("name") { ... }` | **0.1** |
+| `.branch()` | Conditional paths | `if` and `match` | **0.1** |
+| `.dowhile()`, `.dountil()` | Loops | `loop` | **0.1** |
+| `.map()` | Data transformation between steps | Not needed: ordinary Blood expressions | **0.1** |
+| Workflow graph | Explicit state machine with saved moves | `r.graph("name", start, max_moves) { node => ... }` | **0.1** |
+| `suspend()`, `resume()` | Pauses for external input | `r.wait_for<T>()`, `bloody.answer()` | **0.1** |
+| Snapshots | Persists run progress | Append-only run log | **0.1** |
+| Restart after crash | Resumes an interrupted run | `bloody.run` with the same ID | **0.1** |
+| `bail()` | Early return with a value | `return` | **0.1** |
+| Workflow state | Shared values across steps | Not needed: local variables or node fields | **0.1** |
+| `.parallel()` | Concurrent independent steps | `r.all` | **0.1** |
+| `.foreach()` | One saved step per item | `r.each` | **0.1** |
+| Retries | Retries failed attempts | `r.retry`, `r.step_with("name", StepOptions { tries: 3, .. })` | **0.1** |
+| Timeouts | Fails after elapsed duration | `r.step_with("name", StepOptions { timeout_ms, .. })` | **0.1** |
+| Nested workflows | Scoped sub-workflows | `r.child("name") { r => ... }` | **0.1** |
+| `onFinish`, `onError` | Completion and error handling | Not needed: sequential code and `catch` | **0.1** |
+| Workflow events | Observes step progress | `bloody.Telemetry` (`Noop`, `Memory`, `Console`, `Trace`) | **0.1** |
+| Time travel / replay fork | Branches a new run from an earlier step | `bloody.fork(from_id, to_id, before_step)` | **0.1** |
+| Signals | Sends durable messages to a run | `bloody.send`, `r.receive` | **0.1** |
+| `sleep()` | Pauses until a timestamp | `r.sleep_until`, `r.sleep_until_at` | **0.2** |
+| Schedules | Cron-triggered runs | `Schedule` (`every_ms`, `parse_cron`, `next_run_ms`, `is_due`, `run_id`) | **0.2** |
+| Background tasks | Durable child run ID hand-off | `r.spawn_id` | **0.2** |
+| Workflows from JSON | Declarative JSON workflow loader | Later | Later |
+| External orchestrator runners | Inngest / Temporal adapters | Not needed: log execution handles durability | No |
 
-## Memory and knowledge
+## Memory and storage
 
-| Mastra | What it does | In bloody-agents | When |
+| Mastra | Purpose | In bloody-agents | Status |
 | --- | --- | --- | --- |
-| Storage | Keeps everything | `bloody.Storage` | **Tried** |
-| Threads, message history | Remembers a conversation | `Thread` | 0.1 |
-| Working memory | Facts about a user | `Notes<T>` | 0.1 |
-| Memory processors | Keep only what fits | `Window` | 0.1 |
-| Observational memory | Makes old messages short | `Thread.shorten()` | 0.2 |
-| Shared threads | Many people in one conversation | `Thread`, with a name on each message | 0.2 |
-| Semantic recall | Finds old messages by meaning | `Recall` | 0.3 |
-| Vector stores | Search by meaning | `Vectors` service | 0.3 |
-| RAG: split, embed, search, rank | Answers from your documents | `bloody.search` | 0.3 |
-| Knowledge | Shared pages for agents | `bloody.search` first | Later |
-| About 30 storage packages | Work with your database | `bloody.file`, Durable Objects (0.1), Postgres, D1 (0.3). `testkit` helps others add more | 0.1 |
+| Storage | Persists run state | `bloody.Storage` (`Storage.Memory`, `bloody.file.Files`, Durable Objects) | **0.1** |
+| Threads, message history | Persists conversations | `Thread`, `agent.generate_in`, `agent.stream_in` | **0.1** |
+| Working memory | Persists structured facts | `Notes` | **0.1** |
+| Memory processors | Bounds context size | `Window` | **0.1** |
+| Observational memory | Summarizes older messages | `Thread.shorten()` | **0.2** |
+| Shared threads | Multi-user conversations | `Thread.user_from`, `parse_speaker` | **0.2** |
+| Semantic recall | Retrieves messages by embedding | `Recall` (`bloody.search`) | **0.3** |
+| Vector stores | Similarity search | `Vectors` (`Vectors.Memory` in `bloody.search`) | **0.3** |
+| RAG | Chunk, embed, search, rank | `bloody.search` (`Embedder`, `split`, `index_document`, `query`, `rerank`) | **0.3** |
+| Knowledge | Shared agent documents | Built on `bloody.search` | Later |
+| Database plug-ins | Postgres, D1, custom backends | `bloody.file` & Durable Objects (`0.1`); `bloody.sql` (`PostgresStorage`, `D1Storage`) & `d1.mjs` (`0.3`); `bloody.testkit` for custom plug-ins | **0.3** |
 
-## Serving and connecting
+## Serving and deployment
 
-| Mastra | What it does | In bloody-agents | When |
+| Mastra | Purpose | In bloody-agents | Status |
 | --- | --- | --- | --- |
-| Server | Agents over HTTP | `bloody.serve` | 0.1 |
-| Cloudflare deployer | Runs on Workers | `bloody.workers` | 0.1 |
-| Other deployers | Vercel, Netlify | One host file for each | 0.3 |
-| Server adapters | Hono, Express and so on | Not needed: a request is a value, so any server fits | 0.1 |
-| MCP client | Uses tools from MCP servers | `ai.Mcp` on a normal machine (0.1), over the network | 0.3 |
-| MCP server | Gives your tools to others | `bloody.mcp` | 0.3 |
-| Resumable streams | A client comes back after a lost connection | `bloody.watch(id, from)` | 0.2 |
-| Client SDK | Calls agents from a web app | An npm package | 0.2 |
-| Authentication | Who is asking? | `Auth` service | 0.2 |
-| Roles and permissions | Who may do what? A paid license in Mastra | A check in your code first, then `Auth` | Later |
-| Agent identity | An agent proves who it is. A paid license in Mastra | Later | Later |
-| A2A, ACP | Talks to other agents | `bloody.a2a`, `bloody.acp` | Later |
+| Server | Agents and runs over HTTP | `bloody.serve` (`dispatch`, `dispatch_stream`, `Sleeping` → `202`) | **0.1** |
+| Cloudflare deployer | Runs on Workers | `bloody.workers` (`worker.mjs`, `RunDurableObject`, `d1.mjs`, Wasm `cdylib`) | **0.1** |
+| Other deployers | Vercel, Netlify, Deno | `packages/workers/deployers/{vercel,netlify,deno}.mjs` | **0.3** |
+| Server adapters | Framework bindings | Not needed: requests and responses are plain values | **0.1** |
+| MCP client | Calls external MCP tools | `McpTransport`, `McpClient` (`bloody.mcp`) | **0.3** |
+| MCP server | Exposes tools via MCP | `handle_rpc`, `handle_http` (`bloody.mcp`) | **0.3** |
+| Resumable streams | Reconnects mid-stream | `bloody.watch(id, from)`, `GET /runs/:id/watch` | **0.2** |
+| Client SDK | Browser/TypeScript client | `@bloody-agents/client` (`packages/client-ts`) with `Last-Event-ID` reconnect | **0.2** |
+| Authentication | Caller verification | `Auth` (`AllowAll`, `Bearer`), `dispatch_authed` | **0.2** |
+| Roles and permissions | Access control | Role checks via `dispatch_authed` (`0.2`); richer policy layers later | Later |
+| Agent identity | Cryptographic agent identity | Later | Later |
+| A2A, ACP | Agent-to-agent protocols | `bloody.a2a`, `bloody.acp` | Later |
 
-## Quality
+## Evaluation and observability
 
-| Mastra | What it does | In bloody-agents | When |
+| Mastra | Purpose | In bloody-agents | Status |
 | --- | --- | --- | --- |
-| Quick checks | Looks for words and tool calls | `assert` in `blood test` | **Tried** |
-| Scorers | Give an answer a mark | `Score`, a function from 0 to 1 | 0.1 |
-| A model as judge | Another model gives the mark | `Score.judge(model, question)` | 0.1 |
-| Gates | Fail the build on a low mark | `blood test` | 0.1 |
-| Conversations as tests | Scores many turns | A test with a `Thread` | 0.1 |
-| Datasets | Saved questions and answers | `Cases<T>`, a JSON file | 0.2 |
-| Experiments | Is version B better than A? | `bloody.agents.compare(a, b, cases)` | 0.2 |
-| Tracing | Shows what happened | `bloody.Telemetry` | 0.1 |
-| Exporters | Send traces to other tools | `bloody.otel` | 0.2 |
-| Logging | Writes lines | Not needed: `std.Log` | 0.1 |
-| Token use and cost | What did it cost? | `ai.Usage` in `Telemetry` | 0.1 |
-| Feedback | People give a thumb up or down | Later | Later |
+| Deterministic checks | Checks text and tool calls | `assert` in `blood test` | **0.1** |
+| Scorers | Grades replies from `0.0` to `1.0` | `Score` (`exact`, `contains`, `contains_all`, `length`, `json_valid`, `average`) | **0.1** |
+| LLM-as-judge | Model-based scoring | `Score.judge(model, question, answer, criteria)` | **0.1** |
+| CI quality gates | Fails build on low scores | `blood test` | **0.1** |
+| Multi-turn evals | Tests across conversations | Tests using `Thread` | **0.1** |
+| Datasets | Stored evaluation cases | `Cases` (`from_json`, `to_json`) | **0.2** |
+| Experiments | Compares prompt or model versions | `bloody.agents.compare` | **0.2** |
+| Tracing | Structured run and step events | `bloody.Telemetry` | **0.1** |
+| Exporters | OpenTelemetry export | `bloody.otel` (`OtelSpan`, `SpanExporter`, `OtelMemory`, `OtelTelemetry`, `encode_otlp_json`) | **0.2** |
+| Logging | Structured log lines | Not needed: `std.Log` | **0.1** |
+| Token usage | Tracks input/output tokens | `ai.Usage` in `Reply` and `Observe` | **0.1** |
+| User feedback | Ratings on responses | Later | Later |
 
-## Computers and code
+## Code execution and sandboxes
 
-| Mastra | What it does | In bloody-agents | When |
+| Mastra | Purpose | In bloody-agents | Status |
 | --- | --- | --- | --- |
-| Coding agent | An agent that writes code | `bloody.verified` writes, checks and tries again | 0.1 |
-| Sandbox | A safe computer for an agent | `Sandbox` service | 0.3 |
-| Files | An agent reads and writes files | A tool with `std.sys.Fs` | 0.3 |
-| Language server | An agent looks up code | Not needed: `blood show` and `blood map` | 0.1 |
-| Computer use | Mouse, keyboard and screen | Later | Later |
+| Coding agent verification | Validates model-written code | `bloody.verified` (`verify`, `verify_default`, `Program`) | **0.1** |
+| Sandbox | Isolated execution environment | `bloody.sandbox` (`Sandbox`, `Sandbox.DenyAll`, `Sandbox.Memory`) | **0.3** |
+| Filesystem tools | Reads and writes workspace files | `resolve_scoped`, `read_scoped`, `write_scoped`, `list_scoped` (`bloody.sandbox`) | **0.3** |
+| Language inspection | Looks up types and definitions | Not needed: `blood show` and `blood map` | **0.1** |
+| Computer use | GUI interaction | Later | Later |
 
-## Tools for people
+## Developer tooling
 
-| Mastra | What it does | In bloody-agents | When |
+| Mastra | Purpose | In bloody-agents | Status |
 | --- | --- | --- | --- |
-| `mastra dev` | Runs it on your computer | `blood run` | 0.1 |
-| Templates | A start for your project | `examples/` | 0.1 |
-| Studio | A page to try agents and see runs | A small page that reads logs | 0.3 |
-| Editor, Agent Builder | Changes agents without code | No | No |
-| Mastra platform, Gateway | A paid service that runs it for you | No: this is a library | No |
+| `mastra dev` | Local execution | `blood run` | **0.1** |
+| Templates | Starter projects | `examples/` | **0.1** |
+| Studio | Web UI to inspect runs | `bloody.studio` (`handle_studio` local Run Inspector) | **0.3** |
+| Visual builder | No-code editor | No | No |
+| Hosted platform / Gateway | Managed cloud runtime | No (library only) | No |
 
-## What Mastra's docs don't offer
+## Guarantees specific to bloody-agents
 
-| What | In bloody-agents | When |
+| Guarantee | Mechanism | Status |
 | --- | --- | --- |
-| Code from a model can't be used before it is checked | `Verified`, made only by the gate | **Tried** |
-| Code from a model can't take files or the network | `caps: []`, written by the gate | **Tried** |
-| Every order of two requests and two crashes is checked | A `verify` model of a run | **Tried** |
-| Every new storage proves that only one request wins | `bloody.testkit.storage()` | **Tried** |
-| A forgotten tool or graph node doesn't compile | `match` on your enum | **Tried** |
-| You see which powers a package wants before you install it | Blood's `caps` and `grants` | **Tried** |
-| Schedules fire on Workers without another service | Cloudflare alarms and Cron | 0.2 |
+| Generated code cannot pass unchecked | `Verified` has private fields constructed only by `bloody.verified.verify` | **0.1** |
+| Generated code cannot claim capabilities | Gate writes `package.blood` with `caps: []` and `test_caps: []` | **0.1** |
+| Exhaustive interleaving check | `verify` model in `packages/core/tests/order_tests.blood` checks two requests and two crashes | **0.1** |
+| Storage single-writer conformance | `bloody.testkit.storage()` verifies `Busy`, `Conflict`, and path isolation | **0.1** |
+| Exhaustive tool and graph handling | `match` on enum variants catches missing cases at compile time | **0.1** |
+| Explicit capability auditing | Blood `caps` and `grants` declare required powers in `package.blood` | **0.1** |
+| Compact Workers Wasm artifact | `bloody.workers.wasm` builds to `93,917` bytes gzipped (6 imports, `1,114,112` bytes memory) | **0.1** |
+| Parameterized SQL storage | `bloody.sql` and `d1.mjs` never interpolate run IDs into SQL | **0.3** |
+| Workers alarm and Cron triggers | `Schedule` cadence helper shipped (`0.2`); platform alarm/cron wiring pending | Later |
 
-Mastra's own docs say its built-in scheduler [doesn't fire on Cloudflare Workers](https://mastra.ai/docs/workflows/scheduled-workflows), and that one winner for `resume()` [isn't enforced](https://mastra.ai/reference/workflows/run-methods/resume) on Cloudflare D1, KV and Durable Objects.
-
-Mastra still does far more today. It has years of work, about 30 storages and a studio. We are smaller on purpose, and safer where it matters.
+See Mastra's documentation on [scheduled workflows on Workers](https://mastra.ai/docs/workflows/scheduled-workflows) and [`resume()` concurrency on D1, KV, and Durable Objects](https://mastra.ai/reference/workflows/run-methods/resume) for the gaps these guarantees address.

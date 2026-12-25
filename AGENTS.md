@@ -1,12 +1,10 @@
 # AGENTS.md
 
-For coding agents, and for people in a hurry. [ARCHITECTURE.md](ARCHITECTURE.md) says why things are the way they are. [CONTRIBUTING.md](CONTRIBUTING.md) says how to send a change.
+Technical guide for contributors and coding agents working in `bloody-agents`. See [ARCHITECTURE.md](ARCHITECTURE.md) for design rationale and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution workflow.
 
-> **Status: design.** `packages/` isn't here yet. These are the rules for writing it.
+## Verification
 
-## Done means checked
-
-You are done when these three pass. Not when the code looks right.
+A change is complete when all three commands pass:
 
 ```sh
 blood check
@@ -14,92 +12,101 @@ blood lint packages/<name>
 blood test
 ```
 
-- Say what you ran and what it printed. If something fails, say so and show it.
-- Never weaken a check to make it pass: no deleted test, no looser `assert`, no silenced lint, no wider `caps`.
-- New behaviour comes with a test that fails without it. Try that: break the code and watch the test fail.
-- A bug fix starts with a test that shows the bug.
+- Report the exact commands run and their output, including any failures.
+- Never weaken a check to make it pass: do not delete tests, loosen assertions, silence lints, or widen `caps`.
+- New behavior requires a test that fails without it.
+- Bug fixes start with a test that reproduces the bug.
 
 ## Commands
 
-Blood is pinned to 0.0.20 in `workspace.blood`.
+This workspace requires **Blood 0.0.23+** and does not hard-pin a compiler version. Run `blood update` to stay current.
 
-| To | Run |
+| Task | Command |
 | --- | --- |
-| Test one package while you work | `blood test packages/core` |
+| Test one package | `blood test packages/core` |
 | Test by name | `blood test -k 'waits for a person'` |
-| See what a file or package offers | `blood map --sig packages/core` |
+| Test TypeScript client | `cd packages/client-ts && npm test` |
+| Inspect signatures | `blood map --sig packages/core` |
 | Read one definition | `blood show bloody.Run.step` |
-| Learn the language | `blood guide`, then `blood guide list` |
-| Update the lock file after editing `package.blood` | `blood pkg lock` |
+| Language reference | `blood guide`, then `blood guide list` |
+| Refresh lock file after editing `package.blood` | `blood pkg lock` |
 
-`blood lint` without a path also lints the dependencies. Give it a path.
+Always pass a path to `blood lint`; omitting it also lints external dependencies.
 
-Don't write Blood from memory: it changes often, and it isn't Rust. Look it up with `blood guide <topic>` and `blood show`.
+Look up current syntax and standard-library signatures with `blood guide <topic>` and `blood show` rather than relying on memory.
 
-## Where things go
+## Package layout
 
 | Folder | Package | Rule |
 | --- | --- | --- |
-| `packages/core` | `bloody` | No dependencies. `caps: []`. No models, no JSON over HTTP, no Cloudflare |
-| `packages/agents` | `bloody.agents` | May use `bloody` and Type O (`ai`) |
-| `packages/verified` | `bloody.verified` | The gate for code a model wrote |
-| `packages/serve` | `bloody.serve` | Requests and responses as plain values. No sockets |
-| `packages/file` | `bloody.file` | A storage plug-in |
-| `packages/workers` | `bloody.workers` | The only place with JavaScript, `extern service` and `@export` |
-| `packages/testkit` | `bloody.testkit` | Tests that plug-ins run on themselves |
-| `examples/` | | Each one runs with no API key |
+| `packages/core` | `bloody` | No dependencies. `caps: []`. No models, HTTP, or Cloudflare |
+| `packages/agents` | `bloody.agents` | Uses `bloody` and Type O (`ai`, rev `b00f02506e10f2ee028bcda2f06c4b6ded5f6430`) |
+| `packages/serve` | `bloody.serve` | Plain-value HTTP, SSE, watch, and auth routing; `caps: []`; no sockets |
+| `packages/file` | `bloody.file` | Filesystem `bloody.Storage` plug-in (`caps: [.Fs]`) |
+| `packages/sql` | `bloody.sql` | Parameterized Postgres and D1 `bloody.Storage` plug-ins over `SqlDriver`; `caps: []` |
+| `packages/verified` | `bloody.verified` | Compiler/lint/test gate for generated code (`Program`, `verify`, `verify_default`) |
+| `packages/sandbox` | `bloody.sandbox` | `Sandbox` service and workspace-jailed file tools (`caps: [.Fs]`) |
+| `packages/otel` | `bloody.otel` | OpenTelemetry spans, `SpanExporter`, `OtelTelemetry`, and OTLP JSON; `caps: []` |
+| `packages/search` | `bloody.search` | Vector store, deterministic `Embedder`, RAG helpers, and `Recall`; `caps: []` |
+| `packages/mcp` | `bloody.mcp` | Plain-value MCP JSON-RPC 2.0 server and client; `caps: []` |
+| `packages/studio` | `bloody.studio` | Local Run Inspector HTML UI and JSON API; `caps: []` |
+| `packages/workers` | `bloody.workers` | Edge host bridge, `worker.mjs`, `RunDurableObject`, `d1.mjs`, and `deployers/` |
+| `packages/workers/wasm` | `bloody.workers.wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) |
+| `packages/testkit` | `bloody.testkit` | Shared plug-in conformance tests and `DieAfter`; `caps: []` |
+| `packages/client-ts` | `@bloody-agents/client` | Zero-dependency ESM TypeScript SDK with SSE streaming and `Last-Event-ID` reconnect |
+| `examples/` | | Offline examples (`support-agent`, `durable-workflow`, `eval-suite`, `verified-coder`), no API key required |
 
-A package may only declare names under its own name: `bloody.file` declares `bloody.file.*`. Break this and everything passes here, then fails in every project that installs it.
+Every Blood package must declare symbols strictly under its own namespace (for example, `bloody.file.*` in `packages/file`).
 
-## Rules of a run
+Every package and example places its tests in `<package>/tests/*_tests.blood`, which Blood keeps in the test batch and excludes from production and Wasm builds.
 
-- Everything from outside goes in a step: models, tools, time, random numbers. Code between steps runs again on every request, so it must give the same result each time.
-- A step name is unique in its run. In a loop, put the number in the name: `"send/$i"`.
-- Save before you go on. Never do two things with outside effects in one step.
-- Pass `r.key(step)` to any service that can refuse a copy, such as payments.
-- Don't change how an entry is written without a new format number. Old runs must still open.
-- No timers, no background tasks, no global state.
-- A run ID comes from outside. Never use it as a file name or in SQL as it is.
+## Run invariants
 
-## Blood traps
+- Put all nondeterministic or external work inside a step: model calls, tool calls, clocks, and random values. Code outside steps replays on every request.
+- Step names must be unique within a run. Include the index in loops (`"send/$i"`).
+- Save after each external effect. Do not combine two external side effects in one step.
+- Pass `r.key(step)` to idempotent external services such as payments.
+- Never change an existing log entry format without introducing a new `v` version. Keep old formats readable and preserve fixtures in `packages/core/old_runs/`.
+- Do not add timers, background tasks, or global mutable state in `packages/core`.
+- Run IDs are untrusted input. Never interpolate them directly into file paths or SQL queries.
 
-We hit each of these. The compiler's message doesn't always point at the cause.
+## Known Blood constraints
 
-- **A closure can't be stored.** Write it where it is used, as the last argument. That's why tools are an enum and workflows are code.
-- **Don't call a failing function parameter inside another closure.** `r.step(name) { handle(x)? }` with `handle` as a parameter fails with `UseUninit`. Use `r.saved` and `r.save` instead.
-- **A closure type can't list `needs`,** and its errors are only `fails E`.
-- **A generic function can't catch `E`.** Let the error pass and catch it where its type is known.
-- **`catch` wants full names:** `bloody.Storage.Error.Busy`, not `.Busy`. End with `_ => ?` to pass the others on.
-- **`Mutex.with` doesn't pass failures on.** Return a value from it, then `fail` outside.
-- **`let` in a layer needs its type:** `let left: std.sync.Mutex<u64> = std.sync.Mutex.new(n)`.
-- **A test shares names with the code.** `test "half"` clashes with `fn half`, and two test files can't both have a `struct State`. Name a test with a sentence.
-- **Something linear must be used up on every path.** Put `defer close(move r)` right after you open it.
-- **`caps: []` stops code from taking a power, not from asking for one.** `fn f() needs { std.sys.Fs }` compiles. `provide { std.sys.SystemFs }` doesn't.
-- **A package without tests fails `blood test`** with "no matching tests".
+- **Closures cannot be stored.** Pass them directly at the call site as trailing arguments.
+- **Do not call a failing function parameter inside another closure.** `r.step(name) { handle(x)? }` with `handle` as a parameter triggers `UseUninit`. Use `r.saved` and `r.save` instead.
+- **Closure types cannot list `needs`.** Error sets on closure types use `fails E` (or return `Result<T, E>`, as in `bloody.serve.dispatch` and `Run.retry`).
+- **Generic functions cannot catch an abstract error type `E`.** Let `E` propagate and catch where concrete types are known.
+- **`catch` requires full enum paths:** `bloody.Storage.Error.Busy`, not `.Busy`. End with `_ => ?` to re-propagate unmatched errors.
+- **`Mutex.with` does not propagate failures.** Return a value from the closure and `fail` outside it.
+- **`let` bindings in a `layer` require explicit types:** `let left: std.sync.Mutex<u64> = std.sync.Mutex.new(n)`.
+- **Tests share namespace scope with production code.** Use sentence test names to avoid colliding with function or struct names, and keep private helper structs uniquely named across test files.
+- **Linear values must be consumed on every path.** Place `defer close(move r)` immediately after opening a `Run`.
+- **`caps: []` blocks providing a capability, not declaring `needs`.** `fn f() needs { std.sys.Fs }` compiles, while `provide { std.sys.SystemFs }` fails.
+- **A package with no tests fails `blood test`** with "no matching tests".
 
-## Tests
+## Testing
 
-- Use the real thing. The only fake we need is the model: `ai.Fake`. For storage use `Storage.Memory`, for files `std.sys.MemFs`.
-- Test what a user sees, not how it is built.
-- A change to runs, steps or storage also passes the crash test (`bloody.testkit.DieAfter`), and the model in `packages/core/order_tests.blood` says the same as the code.
-- For a race, make the requests overlap for sure. A test that only might overlap proves nothing.
-- "Proved" is for a `verify` result that says `Proved`. Random trials are "tested".
+- Prefer real implementations. Use `ai.Fake` for models, `Storage.Memory` for storage, `InMemorySqlDriver` for SQL, and `std.sys.MemFs` for filesystems.
+- Test observable behavior rather than internal layout.
+- Changes to runs, steps, or storage must pass crash replay with `bloody.testkit.DieAfter` and stay consistent with the model in `packages/core/tests/order_tests.blood`.
+- For concurrency tests, ensure requests deterministically overlap rather than relying on timing.
+- Use "proved" only for `verify` results reporting `Proved`; describe randomized runs as "tested".
 
 ## Style
 
-- Boring, short code. No options, layers or helpers that nobody asked for.
-- `pub` on what users need, `priv` on the rest.
-- A `///` comment says what the reader can't see from the name. One or two lines.
-- An error says what happened and what to do next.
-- Plain words in names and docs. Don't claim what we haven't run.
+- Keep code direct and minimal. Avoid speculative options, abstractions, or helpers.
+- Mark public APIs `pub` and internal helpers `priv`.
+- Write concise `///` doc comments (one to two lines) covering behavior not obvious from the signature.
+- Write errors that state what happened and what to do next.
+- Keep documentation factual and only claim checks that have been executed.
 
 ## Git
 
-- Small commits that can be undone one by one. Conventional commits: `feat: save graph moves`, first line under 72 characters.
-- No AI names and no "generated with" lines.
-- Don't push, open a pull request or publish unless the person asked you to.
-- No progress notes, plans or logs in the repository.
+- Keep commits small and independently revertible using conventional commits (first line under 72 characters, e.g. `feat: save graph moves`).
+- Do not include tool-attribution lines or trailers in commits.
+- Do not push, open pull requests, or publish unless explicitly asked.
+- Do not commit scratch notes, plans, or logs.
 
 ## Stop and ask
 
-Ask before you add a dependency, widen `caps` or `grants`, change the format of a log entry, or change a public name.
+Ask before adding a dependency, widening `caps` or `grants`, changing a log entry format, or renaming a public API.
