@@ -58,10 +58,10 @@ for target in "${LINT_TARGETS[@]}"; do
 done
 
 echo "==> blood test"
-blood test
+blood test --timeout 180
 
 echo "==> blood test --guard"
-blood test --guard
+blood test --guard --timeout 180
 
 echo "==> blood run examples"
 for example in "${EXAMPLES[@]}"; do
