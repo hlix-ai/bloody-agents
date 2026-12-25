@@ -1,0 +1,25 @@
+/// Standalone WebAssembly cdylib package bridging `bloody.workers` to Cloudflare Workers JSPI imports.
+Package {
+    name: "bloody.workers.wasm"
+    entry: "bloody.workers.wasm.probe"
+    deps: [
+        Dep { name: "bloody", source: .Path { path: "../../core" }, caps: [] }
+        Dep {
+            name: "bloody.agents"
+            source: .Path { path: "../../agents" }
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep { name: "bloody.serve", source: .Path { path: "../../serve" }, caps: [] }
+        Dep {
+            name: "bloody.workers"
+            source: .Path { path: ".." }
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep {
+            name: "ai"
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "b00f02506e10f2ee028bcda2f06c4b6ded5f6430", path: "ai" }
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+    ]
+    ffi: Ffi { symbols: ["bloody_*"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

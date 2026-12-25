@@ -1,0 +1,114 @@
+/// Host bridge service and layers adapting Cloudflare Workers I/O and Durable Objects to `bloody` and `ai`.
+namespace bloody.workers
+
+/// Outcome of opening an append-only log through the host bridge.
+@derive(Eq, Show)
+pub enum OpenResult {
+    Entries { entries: Vec<str> },
+    Busy,
+    Failed { why: str },
+}
+
+/// Outcome of appending one entry to a log through the host bridge.
+@derive(Eq, Show)
+pub enum AppendResult {
+    Ok,
+    Conflict,
+    Failed { why: str },
+}
+
+/// Host capabilities supplied by the runtime (Durable Objects, streaming fetch, output sink and clock).
+pub shareable service Bridge {
+    /// Starts an outbound HTTP request and returns its status code, or 0 when unreachable.
+    fn fetch(url: str, headers: str, body: str) -> u16
+    /// Reads the next response body chunk, returning an empty vector at EOF.
+    fn next_chunk() -> Vec<u8>
+    /// Emits a text chunk or encoded payload to the host response stream.
+    fn emit(data: str)
+    /// Opens `log` for exclusive writing and returns its stored entries.
+    fn storage_open(log: str) -> OpenResult
+    /// Appends `entry` at exact index `at` in `log`.
+    fn storage_append(log: str, at: u64, entry: str) -> AppendResult
+    /// Releases the exclusive lease on `log`.
+    fn storage_close(log: str)
+    /// Returns the host wall-clock timestamp in milliseconds.
+    fn now_ms() -> u64
+}
+
+/// Implements `bloody.Storage` by delegating log operations to `Bridge`.
+pub layer WorkerStorage: bloody.Storage needs { Bridge } {
+    fn open(log: str) -> Vec<str> fails { bloody.Storage.Error } {
+        let opened = Bridge.storage_open(log)
+        match opened {
+            .Entries { entries } => entries.clone(),
+            .Busy => fail bloody.Storage.Error.Busy,
+            .Failed { why } => fail bloody.Storage.Error.Failed { why: why.clone() },
+        }
+    }
+    fn append(log: str, at: u64, entry: str) fails { bloody.Storage.Error } {
+        let result = Bridge.storage_append(log, at, entry)
+        match result {
+            .Ok => {},
+            .Conflict => fail bloody.Storage.Error.Conflict,
+            .Failed { why } => fail bloody.Storage.Error.Failed { why: why.clone() },
+        }
+    }
+    fn close(log: str) {
+        Bridge.storage_close(log)
+    }
+}
+
+/// Implements `ai.Models` over `Bridge.fetch` and `Bridge.next_chunk` using Type O SSE readers.
+pub layer WorkerModels: ai.Models needs { Bridge } {
+    fn answer(model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        let path = match model.api {
+            .Messages => "messages",
+            .Responses => "responses",
+            .Completions => "chat/completions",
+            .Interactions => "interactions",
+        }
+        let url = "${model.base}/$path"
+        let headers = format_headers(model)
+        let body = ai.request_body(model, chat)
+        let status = Bridge.fetch(url, headers, body)
+        if status < 200 || status >= 300 {
+            fail ai.Error.Network { why: "status $status" }
+        }
+        match model.api {
+            .Messages => read_stream<ai.Anthropic>(emit)?,
+            .Responses => read_stream<ai.Responses>(emit)?,
+            .Completions => read_stream<ai.Completions>(emit)?,
+            .Interactions => read_stream<ai.Interactions>(emit)?,
+        }
+    }
+}
+
+priv fn format_headers(model: ai.Model) -> str {
+    let key = model.key.expose()
+    let out = match model.api {
+        .Messages => "content-type: application/json\naccept: text/event-stream\nx-api-key: $key\nanthropic-version: 2023-06-01",
+        .Responses | .Completions => {
+            if key.is_empty() {
+                "content-type: application/json\naccept: text/event-stream"
+            } else {
+                "content-type: application/json\naccept: text/event-stream\nAuthorization: Bearer $key"
+            }
+        },
+        .Interactions => "content-type: application/json\naccept: text/event-stream\nx-goog-api-key: $key",
+    }
+    for (name, value) in model.headers {
+        out.push("\n$name: $value")
+    }
+    out
+}
+
+priv fn read_stream<F: ai.Format>(emit: |move ai.Event|) needs { Bridge } fails { ai.Error } {
+    let reader = ai.Reader.new<F>()
+    loop {
+        let chunk = Bridge.next_chunk()
+        if chunk.is_empty() {
+            return reader.end(emit)?
+        }
+        reader.feed(chunk, emit)?
+    }
+}
