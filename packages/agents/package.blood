@@ -1,6 +1,7 @@
 /// Agents, memory, model layers and scorers on top of `bloody` and Type O.
 Package {
     name: "bloody.agents"
+    version: "0.1.0"
     test_deps: [
         Dep { name: "bloody.testkit", caps: [] }
         Dep { name: "verify", source: .Blood, caps: [] }

@@ -1,6 +1,7 @@
 /// Tests that every plug-in runs on itself.
 Package {
     name: "bloody.testkit"
+    version: "0.1.0"
     caps: []
     deps: [Dep { name: "bloody", caps: [] }]
 }

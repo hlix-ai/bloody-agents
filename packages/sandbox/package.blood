@@ -1,6 +1,7 @@
 /// Sandbox execution interface and workspace-jailed file tools for agents.
 Package {
     name: "bloody.sandbox"
+    version: "0.1.0"
     caps: [.Fs]
     deps: [Dep { name: "bloody", caps: [] }]
     test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]

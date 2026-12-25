@@ -1,6 +1,7 @@
 /// OpenTelemetry span conversion, exporter service and OTLP JSON encoding for `bloody.Telemetry`.
 Package {
     name: "bloody.otel"
+    version: "0.1.0"
     caps: []
     deps: [Dep { name: "bloody", caps: [] }]
 }

@@ -1,6 +1,7 @@
 /// Standalone WebAssembly cdylib package bridging `bloody.workers` to Cloudflare Workers JSPI imports.
 Package {
     name: "bloody.workers.wasm"
+    version: "0.1.0"
     entry: "bloody.workers.wasm.probe"
     deps: [
         Dep { name: "bloody", source: .Path { path: "../../core" }, caps: [] }

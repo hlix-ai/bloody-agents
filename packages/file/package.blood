@@ -1,6 +1,7 @@
 /// Keeps runs in files. For one server, or for your own computer.
 Package {
     name: "bloody.file"
+    version: "0.1.0"
     caps: [.Fs]
     deps: [Dep { name: "bloody", caps: [] }]
     test_deps: [

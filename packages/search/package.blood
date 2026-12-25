@@ -1,6 +1,7 @@
 /// Vector store abstraction, deterministic offline embeddings, RAG chunking and semantic recall.
 Package {
     name: "bloody.search"
+    version: "0.1.0"
     caps: []
     deps: [Dep { name: "bloody", caps: [] }]
     test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]

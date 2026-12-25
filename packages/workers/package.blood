@@ -1,6 +1,7 @@
 /// Cloudflare Workers host bridge for durable runs, agents and HTTP/SSE dispatch.
 Package {
     name: "bloody.workers"
+    version: "0.1.0"
     deps: [
         Dep { name: "bloody", caps: [] }
         Dep { name: "bloody.agents", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }

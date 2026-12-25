@@ -8,11 +8,13 @@ Package {
             name: "bloody.agents"
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
         }
-        Dep { name: "bloody.file", caps: [.Fs] }
         Dep {
             name: "ai"
             source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "b00f02506e10f2ee028bcda2f06c4b6ded5f6430", path: "ai" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
         }
+    ]
+    test_deps: [
+        Dep { name: "bloody.file", caps: [.Fs] }
     ]
 }

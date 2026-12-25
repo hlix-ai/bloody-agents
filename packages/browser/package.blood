@@ -1,6 +1,7 @@
 /// Browser automation service, SSRF/host allowlist guard and durable action steps.
 Package {
     name: "bloody.browser"
+    version: "0.1.0"
     caps: []
     deps: [Dep { name: "bloody", caps: [] }]
     test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]
