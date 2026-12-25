@@ -1,4 +1,10 @@
 Workspace {
-    members: ["packages/core", "packages/testkit"]
-    toolchain: "0.0.20"
+    members: ["packages/*"]
+    grants: [
+        Grant { via: ["ai", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["ai", "http.tls"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["ai", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["ai", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["ai", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }
