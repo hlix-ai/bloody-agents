@@ -1,0 +1,6 @@
+/// Browser automation service, SSRF/host allowlist guard and durable action steps.
+Package {
+    name: "bloody.browser"
+    caps: []
+    deps: [Dep { name: "bloody", caps: [] }]
+}

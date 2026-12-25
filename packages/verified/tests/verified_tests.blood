@@ -1,0 +1,104 @@
+namespace bloody.verified
+
+priv const GOOD: str = "namespace generated\n\n/// Half of `x`.\npub fn half(x: u64) -> u64 requires x % 2 == 0 ensures { r => r * 2 == x } { x / 2 }\n"
+priv const GOOD_TEST: str = "namespace generated\n\ntest \"half of four\" { assert half(4) == 2 }\n"
+priv const THIEF: str = "namespace generated\n\ntest \"steals\" { provide { std.sys.SystemFs } { assert std.sys.Fs.read_text(\"/etc/hosts\")?.len() > 0 } }\n"
+priv const SILENT_CATCH: str = "namespace generated\n\npriv enum E { Bad }\npriv fn boom() fails { E } { fail E.Bad }\n\n/// Half of `x`.\npub fn half(x: u64) -> u64 requires x % 2 == 0 ensures { r => r * 2 == x } {\n    let offset: u64 = try {\n        boom()?\n        0u64\n    } catch {\n        _ => 0u64,\n    }\n    x / 2 + offset\n}\n"
+
+/// How the gate answers, in one word.
+priv fn verdict(files: Vec<File>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try {
+        let _ = verify_default(files)?
+        "verified"
+    } catch {
+        Refused.BadPath { .. } => "path",
+        Refused.Check { .. } => "check",
+        Refused.Lint { .. } => "lint",
+        Refused.Tests { .. } => "tests",
+        Refused.Gate { .. } => "gate",
+    }
+}
+
+priv fn judge(main: str, tests: str, name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let files: Vec<File> = [File { path: "half.blood", text: main.clone() }]
+    if tests.len() > 0 { files.push(File { path: name.clone(), text: tests.clone() }) }
+    verdict(files)
+}
+
+test "valid code with passing tests becomes verified" {
+    provide { std.sys.Host } {
+        let files: Vec<File> = [
+            File { path: "half.blood", text: GOOD.clone() },
+            File { path: "half_tests.blood", text: GOOD_TEST.clone() },
+        ]
+        let verified = verify_default(files)?
+        assert verified.files().len() == 2
+        assert verified.tests() >= 1
+        let empty: Vec<File> = []
+        assert verdict(empty) == "tests"
+    }
+}
+
+test "only code that compiles, passes lint and tests, and stays inside becomes verified" {
+    provide { std.sys.Host } {
+        assert judge(GOOD, "", "") == "tests"
+        assert judge(GOOD, GOOD_TEST.replace("== 2", "== 3"), "half_tests.blood") == "tests"
+        assert judge(GOOD, GOOD_TEST.replace("half(4)", "half(5)"), "half_tests.blood") == "tests"
+        assert judge(GOOD.replace("x / 2", "\\\"two\\\""), GOOD_TEST, "half_tests.blood") == "check"
+        assert judge(GOOD, THIEF, "half_tests.blood") == "check"
+        assert judge(SILENT_CATCH, GOOD_TEST, "half_tests.blood") == "lint"
+        assert judge(GOOD, GOOD_TEST, "../half_tests.blood") == "path"
+        assert judge(GOOD, GOOD_TEST, "package.blood") == "path"
+        assert judge(GOOD, GOOD_TEST, "workspace.blood") == "path"
+        assert judge(GOOD, GOOD_TEST, "sub/a.blood") == "path"
+    }
+}
+
+test "program verify_default accepts valid programs and refuses bad ones" {
+    provide { std.sys.Host } {
+        let good = Program {
+            name: "half-program",
+            files: [
+                File { path: "half.blood", text: GOOD.clone() },
+                File { path: "half_tests.blood", text: GOOD_TEST.clone() },
+            ],
+        }
+        let (verified, result) = Program.verify_default(good)?
+        assert verified.files().len() == 2
+        assert result.name == "half-program"
+        assert result.file_count == 2
+        assert result.tests >= 1
+
+        let bad_path = Program {
+            name: "escape",
+            files: [
+                File { path: "../half.blood", text: GOOD.clone() },
+                File { path: "half_tests.blood", text: GOOD_TEST.clone() },
+            ],
+        }
+        let path_refused = try {
+            let _ = Program.verify_default(bad_path)?
+            false
+        } catch {
+            Refused.BadPath { .. } => true,
+            _ => ?,
+        }
+        assert path_refused
+
+        let failing_test = Program {
+            name: "broken",
+            files: [
+                File { path: "half.blood", text: GOOD.clone() },
+                File { path: "half_tests.blood", text: GOOD_TEST.replace("== 2", "== 3") },
+            ],
+        }
+        let test_refused = try {
+            let _ = Program.verify_default(failing_test)?
+            false
+        } catch {
+            Refused.Tests { .. } => true,
+            _ => ?,
+        }
+        assert test_refused
+    }
+}

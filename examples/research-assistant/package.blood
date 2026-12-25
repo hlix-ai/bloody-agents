@@ -1,0 +1,19 @@
+/// End-to-end offline research assistant combining knowledge search, skills, guards, MCP, OTel, RBAC and Studio.
+Package {
+    name: "research_assistant"
+    entry: "research_assistant.main"
+    deps: [
+        Dep { name: "bloody", caps: [] }
+        Dep { name: "bloody.agents", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloody.serve", caps: [] }
+        Dep { name: "bloody.search", caps: [] }
+        Dep { name: "bloody.mcp", caps: [] }
+        Dep { name: "bloody.otel", caps: [] }
+        Dep { name: "bloody.studio", caps: [] }
+        Dep {
+            name: "ai"
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "b00f02506e10f2ee028bcda2f06c4b6ded5f6430", path: "ai" }
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+    ]
+}

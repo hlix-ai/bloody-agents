@@ -1,0 +1,302 @@
+/// A run: work that can stop after any step and go on in a later request.
+namespace bloody
+
+/// A run that this request has open. Nobody else can drive it until the request ends.
+pub linear struct Run { pub id: str, priv state: std.sync.Mutex<State> }
+
+@derive(Eq, Show)
+pub enum Error {
+    /// Not a fault: the run stops here until someone calls `answer`. `ask` is the question for them.
+    Waiting { name: str, ask: str },
+    /// Not a fault: the run sleeps until `until_ms`.
+    Sleeping { name: str, until_ms: u64 },
+    /// Two steps of one run have this name, so the log can't tell them apart.
+    SameName { step: str },
+    /// The log holds something this code can't read.
+    Unreadable { step: str, why: str },
+    /// A graph went on for longer than its `max_moves`.
+    TooManyMoves { graph: str },
+    /// A step took longer than its `timeout_ms`.
+    TimedOut { step: str, elapsed_ms: u64, limit_ms: u64 },
+    Storage { error: Storage.Error },
+}
+
+/// Options for `Run.step_with`. Set `timeout_ms` to 0 to disable the elapsed-time check.
+@derive(Copy, Eq, Show)
+pub struct StepOptions { pub tries: u64 = 1, pub timeout_ms: u64 = 0 }
+
+/// Starts the run `id`, or goes on with it. Finished steps aren't done again.
+pub fn run<T>(id: str, body: Run -> T fails E) -> T needs { Storage } fails { Error, E } {
+    let r = open(id)?
+    defer close(move r)
+    body(r)?
+}
+
+/// Does `work` once and saves the result. Later requests get the saved result.
+pub fn Run.step<T: std.Json>(r: Run, name: str, work: () -> T fails E) -> T needs { Storage } fails { Error, E } {
+    if r.saved<T>(name)? is .Some(value) { return value }
+    let made = work()?
+    r.save(name, made)?
+    made
+}
+
+/// Tries `work` up to `tries` times, saving only the first `.Ok` result.
+pub fn Run.retry<T: std.Json, E>(r: Run, name: str, tries: u64, work: () -> Result<T, E>) -> Result<T, E> needs { Storage } fails { Error } requires tries > 0u64 {
+    if r.saved<T>(name)? is .Some(value) { return .Ok(value) }
+    let attempt: u64 = 0
+    loop {
+        match work() {
+            .Ok(made) => {
+                r.save(name, made)?
+                return .Ok(made)
+            },
+            .Err(err) => {
+                attempt += 1
+                if attempt >= tries { return .Err(err) }
+            },
+        }
+    }
+}
+
+/// Runs a step with retry attempts and an elapsed-time limit measured via `std.sys.Clock`.
+pub fn Run.step_with<T: std.Json, E>(r: Run, name: str, opts: StepOptions, work: () -> Result<T, E>) -> Result<T, E> needs { Storage, std.sys.Clock } fails { Error } {
+    if r.saved<T>(name)? is .Some(value) { return .Ok(value) }
+    let limit_tries = if opts.tries == 0 { 1u64 } else { opts.tries }
+    let started = std.sys.Clock.now()
+    let attempt: u64 = 0
+    loop {
+        let outcome = work()
+        let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000u64
+        if opts.timeout_ms > 0 && elapsed_ms > opts.timeout_ms {
+            fail Error.TimedOut { step: scoped_name(r, name), elapsed_ms, limit_ms: opts.timeout_ms }
+        }
+        match move outcome {
+            .Ok(made) => {
+                r.save(name, made)?
+                return .Ok(made)
+            },
+            .Err(err) => {
+                attempt += 1
+                if attempt >= limit_tries { return .Err(err) }
+            },
+        }
+    }
+}
+
+/// The answer to `ask`, a question for someone outside. Until they `answer`, the run stops here.
+pub fn Run.wait_for<T: std.Json>(r: Run, name: str, ask: str) -> T fails { Error } {
+    if r.saved<T>(name)? is .Some(value) { return value }
+    fail Error.Waiting { name: scoped_name(r, name), ask: ask.clone() }
+}
+
+/// Sleeps until `now_ms >= wake_at_ms`. Once saved, replays complete immediately even if the clock moves back.
+pub fn Run.sleep_until_at(r: Run, name: str, wake_at_ms: u64, now_ms: u64) needs { Storage } fails { Error } {
+    if r.saved<bool>(name)? is .Some(_) { return }
+    if now_ms < wake_at_ms { fail Error.Sleeping { name: scoped_name(r, name), until_ms: wake_at_ms } }
+    r.save(name, true)?
+}
+
+/// Sleeps until `std.sys.Clock.now()` reaches `wake_at_ms` (epoch milliseconds).
+pub fn Run.sleep_until(r: Run, name: str, wake_at_ms: u64) needs { Storage, std.sys.Clock } fails { Error } {
+    let now_ms = std.sys.Clock.now() / 1_000_000u64
+    r.sleep_until_at(name, wake_at_ms, now_ms)?
+}
+
+/// Answers a run that waits. False if someone already did.
+pub fn answer<T: std.Json>(id: str, name: str, value: T) -> bool needs { Storage } fails { Error } {
+    let r = open(id)?
+    defer close(move r)
+    if r.saved<T>(name)? is .Some(_) { return false }
+    r.save(name, value)?
+    true
+}
+
+/// Sends a durable signal to a run on `channel` at sequence number `seq`. False if already present.
+pub fn send<T: std.Json>(id: str, channel: str, seq: u64, value: T) -> bool needs { Storage } fails { Error } {
+    let step = "@signal/$channel/$seq"
+    let r = open(id)?
+    defer close(move r)
+    if r.saved<T>(step)? is .Some(_) { return false }
+    r.save(step, value)?
+    true
+}
+
+/// Reads a durable signal previously sent to this run on `channel` at `seq`.
+pub fn Run.receive<T: std.Json>(r: Run, channel: str, seq: u64) -> Option<T> fails { Error } {
+    r.saved<T>("@signal/$channel/$seq")?
+}
+
+/// Runs a nested scope whose step names are prefixed with `name/`.
+pub fn Run.child<T>(r: Run, name: str, body: Run -> T fails E) -> T fails { Error, E } {
+    r.state.with { mut s => s.prefix.push(name.clone()) }
+    defer pop_prefix(r)
+    body(r)?
+}
+
+/// Durably mints and saves a deterministic background child run ID for `name`.
+pub fn Run.spawn_id(r: Run, name: str) -> str needs { Storage } fails { Error } {
+    if r.saved<str>(name)? is .Some(saved_id) { return saved_id }
+    let child_id = "${r.id}/${scoped_name(r, name)}"
+    r.save(name, child_id)?
+    child_id
+}
+
+/// Runs one saved step for each item in order, named `"$name/$i"`.
+pub fn Run.each<A, T: std.Json>(r: Run, name: str, items: [A], work: (A, u64) -> T fails E) -> Vec<T> needs { Storage } fails { Error, E } {
+    let results: Vec<T> = []
+    let i: u64 = 0
+    for item in items {
+        let step = "$name/$i"
+        let out: T = match r.saved<T>(step)? {
+            .Some(saved) => saved,
+            .None => {
+                let made = work(item, i)?
+                r.save(step, made)?
+                made
+            },
+        }
+        results.push(out)
+        i += 1
+    }
+    results
+}
+
+/// Runs `count` indexed tasks in parallel for indices not yet saved, then saves each missing result in order.
+pub fn Run.all<T: std.Json + std.Portable + std.Clone>(r: Run, name: str, count: u64, work: |u64| -> T from {}) -> Vec<T> needs { Storage, std.tasks.Tasks } fails { Error } {
+    let cached: Vec<Option<T>> = []
+    let missing: Vec<u64> = []
+    for i in 0..count {
+        let found = r.saved<T>("$name/$i")?
+        if found.is_none() { missing.push(i) }
+        cached.push(found)
+    }
+    let computed = std.tasks.par_map(missing, work)
+    let results: Vec<T> = []
+    let next: u64 = 0
+    let i: u64 = 0
+    for slot in move cached {
+        match move slot {
+            .Some(saved) => results.push(saved),
+            .None => {
+                let value = computed[next].clone()
+                r.save("$name/$i", value)?
+                results.push(value)
+                next += 1
+            },
+        }
+        i += 1
+    }
+    results
+}
+
+/// Copies entries from `from_id` before `before_step` into a new run `to_id`. Returns the number of entries copied.
+pub fn fork(from_id: str, to_id: str, before_step: str) -> u64 needs { Storage } fails { Error } {
+    let source = try { Storage.open(from_id)? } catch { error => fail Error.Storage { error } }
+    let to_copy: Vec<str> = []
+    let unreadable: Option<str> = .None
+    for line in source {
+        let decoded: Result<Entry, std.json.Bad> = try std.json.decode<Entry>(line)
+        match decoded {
+            .Ok(entry) => {
+                if entry.step == before_step { break }
+                to_copy.push(line.clone())
+            },
+            .Err(bad) => {
+                unreadable = .Some("$bad")
+                break
+            },
+        }
+    }
+    Storage.close(from_id)
+    if unreadable is .Some(why) { fail Error.Unreadable { step: "", why } }
+    let dest = try { Storage.open(to_id)? } catch { error => fail Error.Storage { error } }
+    let at = dest.len()
+    let copied: u64 = 0
+    for line in to_copy {
+        let err: Option<Storage.Error> = try {
+            Storage.append(to_id, at, line)?
+            Option.None
+        } catch {
+            error => Option.Some(error),
+        }
+        if err is .Some(error) {
+            Storage.close(to_id)
+            fail Error.Storage { error }
+        }
+        at += 1
+        copied += 1
+    }
+    Storage.close(to_id)
+    copied
+}
+
+/// The same for every try of this step, so a payment service can refuse a copy.
+pub fn Run.key(r: Run, step: str) -> str { "${r.id}/${scoped_name(r, step)}" }
+
+/// The saved result of the step `name`. For code that can't use `step`, like the agent loop.
+pub fn Run.saved<T: std.Json>(r: Run, name: str) -> Option<T> fails { Error } {
+    let full = scoped_name(r, name)
+    let (fresh, out) = r.state.with { mut s => (s.used.insert(full.clone()), s.done.get_cloned(full)) }
+    if !fresh { fail Error.SameName { step: full } }
+    let .Some(text) = out else { return .None }
+    try { .Some(std.json.decode<T>(text)?) } catch { bad => fail Error.Unreadable { step: full, why: "$bad" } }
+}
+
+/// Saves the result of the step `name`.
+pub fn Run.save<T: std.Json>(r: Run, name: str, value: T) needs { Storage } fails { Error } {
+    let full = scoped_name(r, name)
+    let at = r.state.with { s => s.at }
+    let entry = std.json.encode(Entry { step: full, out: std.json.encode(value) })
+    try { Storage.append(r.id, at, entry)? } catch { error => fail Error.Storage { error } }
+    r.state.with { mut s => s.at += 1 }
+}
+
+/// One line of a run's log. `v` is the format, so an old run still opens after an update.
+@derive(std.Json)
+priv struct Entry { v: u64 = 1, step: str, out: str }
+
+priv struct State { at: u64, done: Map<str, str>, used: Set<str>, prefix: Vec<str> }
+
+priv fn scoped_name(r: Run, name: str) -> str {
+    r.state.with { s =>
+        if s.prefix.is_empty() {
+            name.clone()
+        } else {
+            let out = ""
+            for part in s.prefix {
+                out.push(part)
+                out.push("/")
+            }
+            out.push(name)
+            out
+        }
+    }
+}
+
+priv fn pop_prefix(r: Run) {
+    r.state.with { mut s => { let _ = s.prefix.pop() ?? "" } }
+}
+
+priv fn open(id: str) -> Run needs { Storage } fails { Error } {
+    let lines = try { Storage.open(id)? } catch { error => fail Error.Storage { error } }
+    let done = try { finished(lines)? } catch { bad => {
+        Storage.close(id)
+        fail Error.Unreadable { step: "", why: "$bad" }
+    } }
+    Run { id: id.clone(), state: std.sync.Mutex.new(State { at: lines.len(), done, used: Set.new(), prefix: [] }) }
+}
+
+priv fn finished(lines: Vec<str>) -> Map<str, str> fails { std.json.Bad } {
+    let done: Map<str, str> = Map.new()
+    for line in lines {
+        let entry = std.json.decode<Entry>(line)?
+        done.insert(entry.step.clone(), entry.out.clone())
+    }
+    done
+}
+
+priv fn close(move r: Run) needs { Storage } {
+    let Run { id, state } = move r
+    let _ = std.sync.Mutex.into_inner(move state)
+    Storage.close(id)
+}

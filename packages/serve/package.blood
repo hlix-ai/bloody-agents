@@ -1,0 +1,6 @@
+/// Requests, responses, SSE encoding and run routing as plain values. No sockets, no powers.
+Package {
+    name: "bloody.serve"
+    caps: []
+    deps: [Dep { name: "bloody", caps: [] }]
+}

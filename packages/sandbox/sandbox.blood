@@ -1,0 +1,137 @@
+/// Sandbox execution interface and workspace-scoped file helpers for agents.
+namespace bloody.sandbox
+
+/// Command execution request passed to a `Sandbox` implementation.
+@derive(Eq, Show, std.Json)
+pub struct ExecRequest {
+    pub command: str
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub timeout_ms: u64 = 30_000
+}
+
+/// Process exit status and captured streams returned by `Sandbox.exec`.
+@derive(Eq, Show, std.Json)
+pub struct ExecOutput {
+    pub code: i64
+    pub stdout: str
+    pub stderr: str
+}
+
+/// Errors returned by sandbox execution and scoped filesystem operations.
+@derive(Eq, Show)
+pub enum SandboxError {
+    Denied { why: str },
+    NotFound { path: str },
+    Io { why: str },
+}
+
+/// Capability interface for running commands inside an agent sandbox.
+pub shareable service Sandbox {
+    /// Executes `req` according to the active sandbox policy.
+    fn exec(req: ExecRequest) -> ExecOutput fails { SandboxError }
+}
+
+/// Rejects every command execution request.
+pub layer Sandbox.DenyAll: Sandbox {
+    fn exec(_req: ExecRequest) -> ExecOutput fails { SandboxError } {
+        fail SandboxError.Denied { why: "sandbox execution is disabled" }
+    }
+}
+
+/// Serves preconfigured outputs keyed by `req.command` and denies all other commands.
+pub layer Sandbox.Memory(outputs: Map<str, ExecOutput>): Sandbox {
+    fn exec(req: ExecRequest) -> ExecOutput fails { SandboxError } {
+        let hit: Option<view ExecOutput> = outputs.get_view_str(req.command)
+        let .Some(out) = hit else {
+            fail SandboxError.Denied { why: "command is not allowlisted: ${req.command}" }
+        }
+        ExecOutput {
+            code: out.code,
+            stdout: out.stdout.clone(),
+            stderr: out.stderr.clone(),
+        }
+    }
+}
+
+/// Validates that `rel` stays inside `root` and returns the joined path.
+pub fn resolve_scoped(root: str, rel: str) -> str fails { SandboxError } {
+    if rel.is_empty() {
+        fail SandboxError.Denied { why: "empty path is not allowed" }
+    }
+    if rel.starts_with("/") {
+        fail SandboxError.Denied { why: "absolute path is not allowed: ${rel}" }
+    }
+    for byte in std.bytes.of_str(rel) {
+        if byte == 0u8 {
+            fail SandboxError.Denied { why: "NUL byte is not allowed in path" }
+        }
+        if byte == 92u8 {
+            fail SandboxError.Denied { why: "backslash separator is not allowed in path: ${rel}" }
+        }
+    }
+    for seg in rel.split("/") {
+        if seg == ".." {
+            fail SandboxError.Denied { why: "parent traversal is not allowed in path: ${rel}" }
+        }
+    }
+    std.path.join(root, rel)
+}
+
+/// Reads a UTF-8 file at `rel` within `root`.
+pub fn read_scoped(root: str, rel: str) -> str needs { std.sys.Fs } fails { SandboxError } {
+    let full = resolve_scoped(root, rel)?
+    try {
+        std.sys.Fs.read_text(full)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail map_io_kind(kind, full),
+        std.Malformed { .. } => fail SandboxError.Io { why: "${full}: file is not valid UTF-8" },
+    }
+}
+
+/// Writes UTF-8 `content` to `rel` within `root`, creating parent directories as needed.
+pub fn write_scoped(root: str, rel: str, content: str) needs { std.sys.Fs } fails { SandboxError } {
+    let full = resolve_scoped(root, rel)?
+    try {
+        let parent: Option<str> = try {
+            .Some(std.path.parent(full)?)
+        } catch {
+            std.NotFound { .. } => .None,
+        }
+        if parent is .Some(dir) {
+            if dir.len() > 0 {
+                std.sys.Fs.make_dir_all(dir)?
+            }
+        }
+        std.sys.Fs.write(full, std.bytes.of_str(content))?
+    } catch {
+        std.sys.IoError { kind, .. } => fail map_io_kind(kind, full),
+    }
+}
+
+/// Lists entry names inside `rel` under `root`. When `rel` is `""` or `"."`, lists `root`.
+pub fn list_scoped(root: str, rel: str) -> Vec<str> needs { std.sys.Fs } fails { SandboxError } {
+    let full = if rel.is_empty() || rel == "." {
+        root.clone()
+    } else {
+        resolve_scoped(root, rel)?
+    }
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(full)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail map_io_kind(kind, full),
+    }
+    let names: Vec<str> = []
+    for entry in entries {
+        names.push(entry.name.clone())
+    }
+    names
+}
+
+priv fn map_io_kind(kind: std.sys.IoKind, path: str) -> SandboxError {
+    match kind {
+        .NotFound => SandboxError.NotFound { path: path.clone() },
+        .Denied => SandboxError.Denied { why: "${path}: ${kind.message()}" },
+        _ => SandboxError.Io { why: "${path}: ${kind.message()}" },
+    }
+}

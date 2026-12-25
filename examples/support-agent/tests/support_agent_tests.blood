@@ -1,0 +1,129 @@
+namespace support_agent
+
+test "support agent waits for approval, persists thread and notes, and replays without duplicating messages" {
+    let script: Vec<Vec<ai.Event>> = [
+        [
+            .ToolCall { id: "call-1", name: "LookupOrder", input: r#"{"id":7}"# },
+            .ToolCall { id: "call-2", name: "RefundOrder", input: r#"{"id":7,"cents":2500}"# },
+            .Done { stop: .ToolCalls, usage: ai.Usage { input: 10, output: 6 } },
+        ],
+        [
+            .Text { text: "Order 7 has been refunded 2500 cents." },
+            .Done { stop: .End, usage: ai.Usage { input: 12, output: 8 } },
+        ],
+    ]
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let saved_note = CustomerNote { tier: "gold", preferred_contact: "email" }
+        bloody.agents.Notes.save("cust-mem", saved_note.clone())?
+        assert bloody.agents.Notes.load<CustomerNote>("cust-mem")? == .Some(saved_note)
+
+        let model = ai.anthropic("demo-model", "offline-key")
+        let ticket = Ticket {
+            run_id: "run-mem",
+            thread_id: "thread-mem",
+            customer_id: "cust-mem",
+            message: "Refund order 7",
+        }
+        let paused = try {
+            handle_ticket(ticket, model)?
+        } catch {
+            bloody.Error.Waiting { name, ask } => "$name:$ask",
+            _ => ?,
+        }
+        assert paused == "refund-7:Approve refund of 2500 cents for order 7?"
+        assert bloody.answer("run-mem", "refund-7", true)?
+        assert !bloody.answer("run-mem", "refund-7", false)?
+
+        let done = handle_ticket(ticket, model)?
+        assert done == "Order 7 has been refunded 2500 cents."
+
+        let replayed = handle_ticket(ticket, model)?
+        assert replayed == done
+
+        let thread = bloody.agents.Thread.load("thread-mem")?
+        assert thread.messages == [
+            ai.Message.User { text: "Refund order 7", files: [] },
+            ai.Message.Assistant { parts: [.Text { text: "Order 7 has been refunded 2500 cents." }] },
+        ]
+    }
+}
+
+test "support agent completes full wait and resume flow on file storage with MemFs" {
+    let script: Vec<Vec<ai.Event>> = [
+        [
+            .ToolCall { id: "call-1", name: "LookupOrder", input: r#"{"id":7}"# },
+            .ToolCall { id: "call-2", name: "RefundOrder", input: r#"{"id":7,"cents":2500}"# },
+            .Done { stop: .ToolCalls, usage: ai.Usage { input: 10, output: 6 } },
+        ],
+        [
+            .Text { text: "Refund complete on disk." },
+            .Done { stop: .End, usage: ai.Usage { input: 11, output: 5 } },
+        ],
+    ]
+    provide { std.sys.MemFs, bloody.file.Files("runs"), ai.Fake(move script) } {
+        bloody.agents.Notes.save("cust-file", CustomerNote { tier: "platinum", preferred_contact: "phone" })?
+        let model = ai.anthropic("demo-model", "offline-key")
+        let ticket = Ticket {
+            run_id: "run-file",
+            thread_id: "thread-file",
+            customer_id: "cust-file",
+            message: "Refund order 7",
+        }
+        let paused = try {
+            handle_ticket(ticket, model)?
+        } catch {
+            bloody.Error.Waiting { name, ask } => "$name:$ask",
+            _ => ?,
+        }
+        assert paused == "refund-7:Approve refund of 2500 cents for order 7?"
+        assert bloody.answer("run-file", "refund-7", true)?
+
+        let done = handle_ticket(ticket, model)?
+        assert done == "Refund complete on disk."
+
+        let thread = bloody.agents.Thread.load("thread-file")?
+        assert thread.messages == [
+            ai.Message.User { text: "Refund order 7", files: [] },
+            ai.Message.Assistant { parts: [.Text { text: "Refund complete on disk." }] },
+        ]
+    }
+}
+
+test "support agent handles refused refund approval" {
+    let script: Vec<Vec<ai.Event>> = [
+        [
+            .ToolCall { id: "call-1", name: "RefundOrder", input: r#"{"id":9,"cents":900}"# },
+            .Done { stop: .ToolCalls, usage: ai.Usage { input: 8, output: 4 } },
+        ],
+        [
+            .Text { text: "Refund for order 9 was declined." },
+            .Done { stop: .End, usage: ai.Usage { input: 9, output: 6 } },
+        ],
+    ]
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let model = ai.anthropic("demo-model", "offline-key")
+        let ticket = Ticket {
+            run_id: "run-refused",
+            thread_id: "thread-refused",
+            customer_id: "cust-none",
+            message: "Refund order 9",
+        }
+        let paused = try {
+            handle_ticket(ticket, model)?
+        } catch {
+            bloody.Error.Waiting { name, ask } => "$name:$ask",
+            _ => ?,
+        }
+        assert paused == "refund-9:Approve refund of 900 cents for order 9?"
+        assert bloody.answer("run-refused", "refund-9", false)?
+
+        let done = handle_ticket(ticket, model)?
+        assert done == "Refund for order 9 was declined."
+
+        let thread = bloody.agents.Thread.load("thread-refused")?
+        assert thread.messages == [
+            ai.Message.User { text: "Refund order 9", files: [] },
+            ai.Message.Assistant { parts: [.Text { text: "Refund for order 9 was declined." }] },
+        ]
+    }
+}

@@ -1,0 +1,181 @@
+/// Composable `ai.Models` middleware layers for redaction, token budgets, caching, fallback and telemetry.
+namespace bloody.agents
+
+/// Replaces occurrences of `words` with `[REDACTED]` in system instructions, user text and tool outputs.
+pub layer Redact(words: Vec<str>): ai.Models needs { ai.Models } {
+    fn answer(model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        ai.Models.answer(model, redact_chat(chat, words), emit)?
+    }
+}
+
+/// Stops further model calls once total `input + output` tokens reach `max_tokens`.
+pub layer Budget(max_tokens: u64): ai.Models needs { ai.Models } {
+    let used: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    fn answer(model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        let over = used.with { total => total >= max_tokens }
+        if over { fail ai.Error.Setup { why: "token budget exceeded" } }
+        ai.Models.answer(model, chat) { move event =>
+            if event is .Done { usage, .. } {
+                let spent = usage.input + usage.output
+                used.with { mut total => total += spent }
+            }
+            emit(move event)
+        }?
+    }
+}
+
+/// Caches successful model responses in memory keyed by model name and serialized request body.
+pub layer Cached: ai.Models needs { ai.Models } {
+    let entries: std.sync.Mutex<Map<str, Vec<CachedEvent>>> = std.sync.Mutex.new(Map.new())
+    fn answer(model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        let key = "${model.name}\n${ai.request_body(model, chat)}"
+        let hit: Option<Vec<CachedEvent>> = entries.with { s => s.get_cloned(key) }
+        if hit is .Some(cached) {
+            for item in cached { emit(cached_to_event(item)) }
+            return
+        }
+        let recorded: Vec<CachedEvent> = []
+        ai.Models.answer(model, chat) { move event =>
+            recorded.push(event_to_cached(event))
+            emit(move event)
+        }?
+        entries.with { mut s => s.insert(key, recorded) }
+    }
+}
+
+/// Emits `bloody.Telemetry` custom events before and after each model call.
+pub layer Observe: ai.Models needs { ai.Models, bloody.Telemetry } {
+    fn answer(model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        bloody.Telemetry.emit(.Custom {
+            run_id: model.name.clone(),
+            kind: "model.call",
+            data: "messages=${chat.messages.len()}",
+        })
+        let usage = ai.Usage {}
+        ai.Models.answer(model, chat) { move event =>
+            if event is .Done { usage: done_usage, .. } {
+                usage = done_usage
+            }
+            emit(move event)
+        }?
+        bloody.Telemetry.emit(.Custom {
+            run_id: model.name.clone(),
+            kind: "model.done",
+            data: "input=${usage.input},output=${usage.output}",
+        })
+    }
+}
+
+/// Retries a failed model call on `backup` when the primary fails with a transient error before emitting events.
+pub layer Fallback(backup: ai.Model): ai.Models needs { ai.Models } {
+    fn answer(model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        let emitted: bool = false
+        let outcome: Result<(), ai.Error> = try {
+            ai.Models.answer(model, chat) { move event =>
+                emitted = true
+                emit(move event)
+            }?
+        }
+        match move outcome {
+            .Ok(_) => {},
+            .Err(err) => {
+                if !emitted && is_fallback_error(err) {
+                    ai.Models.answer(backup, chat, emit)?
+                } else {
+                    fail err
+                }
+            },
+        }
+    }
+}
+
+priv fn is_fallback_error(err: ai.Error) -> bool {
+    match err {
+        ai.Error.Network { .. } => true,
+        ai.Error.Provider { .. } => true,
+        ai.Error.Interrupted => true,
+        _ => false,
+    }
+}
+
+@derive(Eq, Show)
+priv enum CachedEvent {
+    Text { text: str },
+    Reasoning { text: str },
+    Sealed { block: str },
+    ToolCall { id: str, name: str, input: str },
+    Search { what: str },
+    Source { url: str, title: str },
+    Skipped { kind: str },
+    Done { stop: ai.Stop, usage: ai.Usage },
+}
+
+priv fn event_to_cached(ev: ai.Event) -> CachedEvent {
+    match ev {
+        .Text { text } => .Text { text: text.clone() },
+        .Reasoning { text } => .Reasoning { text: text.clone() },
+        .Sealed { block } => .Sealed { block: block.clone() },
+        .ToolCall { id, name, input: call_input } => .ToolCall { id: id.clone(), name: name.clone(), input: call_input.clone() },
+        .Search { what } => .Search { what: what.clone() },
+        .Source { url, title } => .Source { url: url.clone(), title: title.clone() },
+        .Skipped { kind } => .Skipped { kind: kind.clone() },
+        .Done { stop, usage } => .Done { stop, usage },
+    }
+}
+
+priv fn cached_to_event(ev: CachedEvent) -> ai.Event {
+    match ev {
+        .Text { text } => .Text { text: text.clone() },
+        .Reasoning { text } => .Reasoning { text: text.clone() },
+        .Sealed { block } => .Sealed { block: block.clone() },
+        .ToolCall { id, name, input: call_input } => .ToolCall { id: id.clone(), name: name.clone(), input: call_input.clone() },
+        .Search { what } => .Search { what: what.clone() },
+        .Source { url, title } => .Source { url: url.clone(), title: title.clone() },
+        .Skipped { kind } => .Skipped { kind: kind.clone() },
+        .Done { stop, usage } => .Done { stop, usage },
+    }
+}
+
+priv fn redact_text(text: str, words: [str]) -> str {
+    let out = text.clone()
+    for word in words {
+        if !word.is_empty() {
+            out = out.replace(word, "[REDACTED]")
+        }
+    }
+    out
+}
+
+priv fn redact_chat(chat: ai.Chat, words: [str]) -> ai.Chat {
+    let messages: Vec<ai.Message> = []
+    for msg in chat.messages {
+        match msg {
+            .User { text, files } => messages.push(.User { text: redact_text(text, words), files: files.clone() }),
+            .Assistant { parts } => messages.push(.Assistant { parts: parts.clone() }),
+            .Tools { results } => {
+                let clean: Vec<ai.ToolResult> = []
+                for result in results {
+                    clean.push(ai.ToolResult {
+                        id: result.id.clone(),
+                        output: redact_text(result.output, words),
+                        failed: result.failed,
+                        files: result.files.clone(),
+                    })
+                }
+                messages.push(.Tools { results: clean })
+            },
+        }
+    }
+    ai.Chat {
+        system: redact_text(chat.system, words),
+        messages,
+        tools: chat.tools.clone(),
+        max_tokens: chat.max_tokens,
+        effort: chat.effort,
+        cache: chat.cache,
+        web_search: chat.web_search,
+        max_steps: chat.max_steps,
+        answer_schema: chat.answer_schema.clone(),
+        usage: chat.usage,
+    }
+}

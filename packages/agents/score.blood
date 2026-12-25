@@ -1,0 +1,88 @@
+/// Deterministic and model-based scorers for evaluating agent replies.
+namespace bloody.agents
+
+/// A score in `0.0..=1.0` with a brief explanation from a judge model.
+@derive(Eq, Show, std.Json, ai.Schema)
+pub struct Verdict {
+    pub score: f64
+    pub reason: str
+}
+
+/// Built-in scorers for checking agent output.
+@derive(Copy, Eq, Show)
+pub struct Score {}
+
+/// `1.0` if trimmed strings match, otherwise `0.0`.
+pub fn Score.exact(actual: str, expected: str) -> f64 {
+    if actual.trim() == expected.trim() { 1.0 } else { 0.0 }
+}
+
+/// `1.0` if `actual` contains `needle`, otherwise `0.0`.
+pub fn Score.contains(actual: str, needle: str) -> f64 {
+    if actual.contains(needle) { 1.0 } else { 0.0 }
+}
+
+/// Fraction of `needles` found in `actual`. Returns `1.0` when `needles` is empty.
+pub fn Score.contains_all(actual: str, needles: [str]) -> f64 {
+    if needles.is_empty() { return 1.0 }
+    let matched: u64 = 0
+    for needle in needles {
+        if actual.contains(needle) { matched += 1 }
+    }
+    u64_to_f64(matched) / u64_to_f64(needles.len())
+}
+
+/// `1.0` when `actual.len()` is at least `min_len` and (if `max_len > 0`) at most `max_len`.
+pub fn Score.length(actual: str, min_len: u64, max_len: u64) -> f64 {
+    let n = actual.len()
+    if n >= min_len && (max_len == 0 || n <= max_len) { 1.0 } else { 0.0 }
+}
+
+/// `1.0` when `actual` parses as valid JSON, otherwise `0.0`.
+pub fn Score.json_valid(actual: str) -> f64 {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(actual)
+    match parsed {
+        .Ok(_) => 1.0,
+        .Err(std.json.Bad { .. }) => 0.0,
+    }
+}
+
+/// Arithmetic mean of `scores`, or `0.0` when empty.
+pub fn Score.average(scores: [f64]) -> f64 {
+    if scores.is_empty() { return 0.0 }
+    let sum: f64 = 0.0
+    for s in scores { sum += s }
+    sum / u64_to_f64(scores.len())
+}
+
+/// Grades `answer` against `criteria` using `model` and clamps the score to `0.0..=1.0`.
+pub fn Score.judge(model: ai.Model, question: str, answer: str, criteria: str) -> Verdict
+    needs { ai.Models } fails { ai.Error } {
+    let chat = ai.Chat.new("You are a strict evaluator. Grade the answer from 0.0 to 1.0 against the criteria and explain your reason briefly.")
+    chat.user("Question:\n$question\n\nAnswer:\n$answer\n\nCriteria:\n$criteria")
+    let verdict = chat.ask<Verdict>(model)?
+    Verdict { score: clamp_unit(verdict.score), reason: verdict.reason }
+}
+
+priv fn clamp_unit(score: f64) -> f64 {
+    if !(score >= 0.0) {
+        0.0
+    } else if score > 1.0 {
+        1.0
+    } else {
+        score
+    }
+}
+
+priv fn u64_to_f64(n: u64) -> f64 {
+    let acc: f64 = 0.0
+    let bit: f64 = 1.0
+    let rem = n
+    loop {
+        if rem == 0 { break }
+        if (rem & 1u64) != 0u64 { acc += bit }
+        bit *= 2.0
+        rem >>= 1u64
+    }
+    acc
+}

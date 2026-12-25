@@ -1,0 +1,29 @@
+/// Code-mode program bundle and verified execution summary.
+namespace bloody.verified
+
+/// A named set of generated `.blood` source files submitted for verification.
+@derive(Eq, Show, std.Json)
+pub struct Program { pub name: str, pub files: Vec<File> }
+
+/// Summary returned alongside a `Verified` value once every gate check passes.
+@derive(Eq, Show, std.Json)
+pub struct ProgramResult { pub name: str, pub tests: u64, pub file_count: u64 }
+
+/// Verifies `prog` with `blood` and returns both the verified value and its summary.
+pub fn Program.verify_and_describe(prog: Program, blood: str) -> (Verified, ProgramResult)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let verified = verify(blood, prog.files)?
+    let result = ProgramResult {
+        name: prog.name.clone(),
+        tests: verified.tests(),
+        file_count: verified.files().len(),
+    }
+    (verified, result)
+}
+
+/// Verifies `prog` using `BLOOD_UNDER_TEST`, or `blood` on `PATH` when unset.
+pub fn Program.verify_default(prog: Program) -> (Verified, ProgramResult)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let blood = std.sys.Env.var("BLOOD_UNDER_TEST") ?? "blood"
+    Program.verify_and_describe(prog, blood)?
+}

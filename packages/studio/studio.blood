@@ -1,0 +1,485 @@
+/// Self-contained local HTTP run inspector UI and JSON API for debugging durable runs.
+namespace bloody.studio
+
+@derive(std.Json)
+priv struct RunsReply { runs: Vec<str> }
+
+/// Routes inspector UI and JSON API requests over durable runs.
+/// Serves `GET /`, `GET /api/runs`, `GET /api/runs/:id/watch`, and `POST /api/runs/:id/answer`.
+pub fn handle_studio(req: bloody.serve.Request, known_runs: [str]) -> bloody.serve.Response needs { bloody.Storage } {
+    if req.method == .GET {
+        if bloody.serve.match_path("/", req.path) is .Some(_) {
+            return html_response(200, INSPECTOR_HTML)
+        }
+        if bloody.serve.match_path("/api/runs", req.path) is .Some(_) {
+            let runs: Vec<str> = []
+            for run_id in known_runs {
+                runs.push(run_id.clone())
+            }
+            return bloody.serve.Response.json(200, RunsReply { runs })
+        }
+        if bloody.serve.match_path("/api/runs/:id/watch", req.path) is .Some(params) {
+            let id = params.get_cloned("id") ?? ""
+            let from = parse_from_query(req.path)
+            return handle_watch(id, from)
+        }
+    }
+    if req.method == .POST {
+        if bloody.serve.match_path("/api/runs/:id/answer", req.path) is .Some(params) {
+            let id = params.get_cloned("id") ?? ""
+            return handle_answer(id, req.body)
+        }
+    }
+    bloody.serve.Response.error(404, "not found")
+}
+
+priv fn handle_watch(id: str, from: u64) -> bloody.serve.Response needs { bloody.Storage } {
+    let outcome: Result<Vec<bloody.LogRecord>, bloody.Error> = try {
+        bloody.watch(id, from)?
+    }
+    match outcome {
+        .Ok(records) => bloody.serve.Response.json(200, records),
+        .Err(bloody.Error.Storage { error: bloody.Storage.Error.Busy }) => bloody.serve.Response.error(409, "run is busy"),
+        .Err(bloody.Error.Storage { error: bloody.Storage.Error.Conflict }) => bloody.serve.Response.error(409, "run conflict"),
+        .Err(err) => bloody.serve.Response.error(500, "$err"),
+    }
+}
+
+priv fn handle_answer(id: str, body: str) -> bloody.serve.Response needs { bloody.Storage } {
+    let input = try {
+        std.json.decode<bloody.serve.AnswerInput>(body)?
+    } catch {
+        bad => return bloody.serve.Response.error(400, "$bad"),
+    }
+    let _ = try {
+        std.json.Value.parse(input.value)?
+    } catch {
+        bad => return bloody.serve.Response.error(400, "invalid answer JSON: $bad"),
+    }
+    let outcome: Result<bool, bloody.Error> = try {
+        bloody.serve.answer_raw(id, input.step, input.value)?
+    }
+    match outcome {
+        .Ok(true) => bloody.serve.Response.json(200, bloody.serve.RunReply {
+            id: id.clone(),
+            status: "answered",
+            step: .Some(input.step.clone()),
+        }),
+        .Ok(false) => bloody.serve.Response.error(409, "step already answered"),
+        .Err(bloody.Error.Storage { error: bloody.Storage.Error.Busy }) => bloody.serve.Response.error(409, "run is busy"),
+        .Err(bloody.Error.Storage { error: bloody.Storage.Error.Conflict }) => bloody.serve.Response.error(409, "run conflict"),
+        .Err(err) => bloody.serve.Response.error(500, "$err"),
+    }
+}
+
+priv fn html_response(status: u16, markup: str) -> bloody.serve.Response {
+    bloody.serve.Response {
+        status,
+        headers: [bloody.serve.Header { name: "content-type", value: "text/html; charset=utf-8" }],
+        body: markup.clone(),
+    }
+}
+
+priv fn parse_from_query(path: str) -> u64 {
+    let parts = path.split("?")
+    if parts.len() < 2 { return 0 }
+    let query = parts[1].clone()
+    let pairs = query.split("&")
+    for pair in pairs {
+        let kv = pair.split("=")
+        if kv.len() == 2 {
+            let key = kv[0].clone()
+            let raw = kv[1].clone()
+            if key == "from" {
+                return parse_u64_or_zero(raw)
+            }
+        }
+    }
+    0
+}
+
+priv fn parse_u64_or_zero(text: str) -> u64 {
+    if text.is_empty() { return 0 }
+    let acc: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return 0 }
+        let digit = (b - 48u8).to_u64()
+        if acc > (18446744073709551615u64 - digit) / 10u64 { return 0 }
+        acc = acc * 10u64 + digit
+    }
+    acc
+}
+
+priv const INSPECTOR_HTML: str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run Inspector</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --border: #d8dde6;
+    --text: #18202c;
+    --muted: #5b6676;
+    --accent: #2563eb;
+    --accent-text: #ffffff;
+    --code-bg: #f0f2f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #11161d;
+      --panel: #19202a;
+      --border: #2c3645;
+      --text: #e6ebf2;
+      --muted: #98a4b5;
+      --accent: #3b82f6;
+      --accent-text: #ffffff;
+      --code-bg: #121821;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 20px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  main {
+    display: grid;
+    grid-template-columns: 280px 1fr;
+    gap: 16px;
+    padding: 16px 20px;
+    max-width: 1200px;
+    margin: 0 auto;
+  }
+  @media (max-width: 780px) {
+    main { grid-template-columns: 1fr; }
+  }
+  section {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 14px;
+  }
+  h2 {
+    margin: 0 0 10px 0;
+    font-size: 13px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  input, textarea, button {
+    font: inherit;
+    font-size: 13px;
+  }
+  input, textarea {
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--text);
+  }
+  button {
+    padding: 6px 12px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--panel);
+    color: var(--text);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
+  ul.runs {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  ul.runs button {
+    width: 100%;
+    text-align: left;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  ul.runs button.active {
+    border-color: var(--accent);
+    background: var(--code-bg);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th, td {
+    text-align: left;
+    padding: 8px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th { color: var(--muted); font-weight: 600; }
+  td.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    word-break: break-word;
+  }
+  .answer-form {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    display: grid;
+    gap: 8px;
+  }
+  .status {
+    font-size: 12px;
+    color: var(--muted);
+    min-height: 18px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Run Inspector</h1>
+  <button id="refresh-runs" type="button">Refresh Runs</button>
+</header>
+<main>
+  <section>
+    <h2>Runs</h2>
+    <div class="row">
+      <input id="run-id-input" type="text" placeholder="Run ID">
+      <button id="open-run" type="button">Open</button>
+    </div>
+    <ul id="runs-list" class="runs"></ul>
+    <p id="runs-empty" class="status">No runs loaded.</p>
+  </section>
+  <section>
+    <div class="row">
+      <h2 id="selected-title" style="margin:0;flex:1;">Steps</h2>
+      <button id="watch-btn" type="button">Refresh Steps</button>
+      <button id="poll-btn" type="button">Load New</button>
+    </div>
+    <p id="status" class="status"></p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:64px;">Index</th>
+          <th style="width:200px;">Step</th>
+          <th>Output</th>
+        </tr>
+      </thead>
+      <tbody id="steps-body"></tbody>
+    </table>
+    <form id="answer-form" class="answer-form">
+      <h2>Submit Answer</h2>
+      <input id="answer-step" type="text" placeholder="Step name" required>
+      <textarea id="answer-value" rows="2" placeholder="JSON value (for example: true or 42)" required></textarea>
+      <div class="row" style="margin-bottom:0;">
+        <button class="primary" type="submit">Send Answer</button>
+        <span id="answer-status" class="status"></span>
+      </div>
+    </form>
+  </section>
+</main>
+<script>
+(function () {
+  var selectedRun = "";
+  var nextIndex = 0;
+
+  var runsList = document.getElementById("runs-list");
+  var runsEmpty = document.getElementById("runs-empty");
+  var runIdInput = document.getElementById("run-id-input");
+  var selectedTitle = document.getElementById("selected-title");
+  var stepsBody = document.getElementById("steps-body");
+  var statusEl = document.getElementById("status");
+  var answerForm = document.getElementById("answer-form");
+  var answerStep = document.getElementById("answer-step");
+  var answerValue = document.getElementById("answer-value");
+  var answerStatus = document.getElementById("answer-status");
+
+  function clearNode(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function setStatus(el, text) {
+    el.textContent = text;
+  }
+
+  function appendRecord(record) {
+    var tr = document.createElement("tr");
+    var tdIdx = document.createElement("td");
+    tdIdx.className = "mono";
+    tdIdx.textContent = String(record.index);
+    var tdStep = document.createElement("td");
+    tdStep.className = "mono";
+    tdStep.textContent = record.step;
+    var tdOut = document.createElement("td");
+    tdOut.className = "mono";
+    tdOut.textContent = record.output;
+    tr.appendChild(tdIdx);
+    tr.appendChild(tdStep);
+    tr.appendChild(tdOut);
+    stepsBody.appendChild(tr);
+    if (record.index + 1 > nextIndex) {
+      nextIndex = record.index + 1;
+    }
+  }
+
+  function highlightActiveRun() {
+    var buttons = runsList.getElementsByTagName("button");
+    for (var i = 0; i < buttons.length; i++) {
+      if (buttons[i].textContent === selectedRun) {
+        buttons[i].className = "active";
+      } else {
+        buttons[i].className = "";
+      }
+    }
+  }
+
+  function loadWatch(fromIndex, append) {
+    if (!selectedRun) {
+      setStatus(statusEl, "Select or enter a run ID first.");
+      return;
+    }
+    var url = "/api/runs/" + encodeURIComponent(selectedRun) + "/watch";
+    if (fromIndex > 0) {
+      url += "?from=" + String(fromIndex);
+    }
+    fetch(url).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok) {
+          setStatus(statusEl, "HTTP " + String(res.status) + ": " + (data && data.error ? data.error : "request failed"));
+          return;
+        }
+        if (!append) {
+          clearNode(stepsBody);
+          nextIndex = 0;
+        }
+        for (var i = 0; i < data.length; i++) {
+          appendRecord(data[i]);
+        }
+        setStatus(statusEl, "Loaded " + String(data.length) + " record(s) (next index: " + String(nextIndex) + ").");
+      });
+    }).catch(function (err) {
+      setStatus(statusEl, "Failed to load steps: " + String(err));
+    });
+  }
+
+  function selectRun(id) {
+    selectedRun = id;
+    runIdInput.value = id;
+    selectedTitle.textContent = "Steps: " + id;
+    highlightActiveRun();
+    loadWatch(0, false);
+  }
+
+  function loadRuns() {
+    fetch("/api/runs").then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok) {
+          setStatus(runsEmpty, "HTTP " + String(res.status) + ": failed to load runs");
+          return;
+        }
+        var runs = data && data.runs ? data.runs : [];
+        clearNode(runsList);
+        if (runs.length === 0) {
+          setStatus(runsEmpty, "No known runs.");
+          return;
+        }
+        setStatus(runsEmpty, "");
+        for (var i = 0; i < runs.length; i++) {
+          (function (runId) {
+            var li = document.createElement("li");
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.textContent = runId;
+            btn.addEventListener("click", function () {
+              selectRun(runId);
+            });
+            li.appendChild(btn);
+            runsList.appendChild(li);
+          })(runs[i]);
+        }
+        highlightActiveRun();
+      });
+    }).catch(function (err) {
+      setStatus(runsEmpty, "Failed to load runs: " + String(err));
+    });
+  }
+
+  document.getElementById("refresh-runs").addEventListener("click", loadRuns);
+  document.getElementById("open-run").addEventListener("click", function () {
+    var val = runIdInput.value.trim();
+    if (val) { selectRun(val); }
+  });
+  document.getElementById("watch-btn").addEventListener("click", function () {
+    loadWatch(0, false);
+  });
+  document.getElementById("poll-btn").addEventListener("click", function () {
+    loadWatch(nextIndex, true);
+  });
+  answerForm.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    if (!selectedRun) {
+      setStatus(answerStatus, "Select a run first.");
+      return;
+    }
+    var url = "/api/runs/" + encodeURIComponent(selectedRun) + "/answer";
+    var payload = JSON.stringify({
+      step: answerStep.value.trim(),
+      value: answerValue.value.trim()
+    });
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: payload
+    }).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok) {
+          setStatus(answerStatus, "HTTP " + String(res.status) + ": " + (data && data.error ? data.error : "failed"));
+          return;
+        }
+        setStatus(answerStatus, "Answered step: " + (data && data.step ? data.step : ""));
+        loadWatch(nextIndex, true);
+      });
+    }).catch(function (err) {
+      setStatus(answerStatus, "Submit failed: " + String(err));
+    });
+  });
+
+  loadRuns();
+})();
+</script>
+</body>
+</html>
+"#

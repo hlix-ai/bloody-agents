@@ -1,0 +1,63 @@
+namespace bloody.search
+
+test "KnowledgeBase.add_page splits and stores pages with title metadata" {
+    provide { Vectors.Memory, Embedder.Hash(128) } {
+        let kb = KnowledgeBase { name: "handbook", chunk_size: 65, overlap: 10 }
+        let added = kb.add_page(
+            "refunds",
+            "Refund Policy",
+            "Customers can request a refund within thirty days of purchase. Shipping takes three business days for domestic orders. Hardware warranty covers defects for one year.",
+        )
+        assert added >= 2
+        assert kb.add_page("empty", "Empty Page", "   ") == 0
+
+        let hits = query("kb/handbook", "refund thirty days", 2)
+        assert !hits.is_empty()
+        assert hits[0].id.starts_with("refunds#")
+        assert hits[0].metadata == "title:Refund Policy"
+        assert hits[0].text.contains("refund")
+    }
+}
+
+test "KnowledgeBase.search_context ranks relevant page first and formats numbered lines" {
+    provide { Vectors.Memory, Embedder.Hash(128) } {
+        let kb = KnowledgeBase { name: "docs" }
+        let c1 = kb.add_page("deploy", "Deployment Guide", "We deploy services on Cloudflare Workers with edge caching.")
+        let c2 = kb.add_page("billing", "Billing FAQ", "Invoices are issued monthly and support credit card payments.")
+        assert c1 == 1
+        assert c2 == 1
+
+        let ctx = kb.search_context("Cloudflare Workers deployment", 2)
+        let lines = ctx.split("\n")
+        assert lines.len() == 2
+        assert lines[0] == "1. [Deployment Guide] We deploy services on Cloudflare Workers with edge caching."
+        assert lines[1] == "2. [Billing FAQ] Invoices are issued monthly and support credit card payments."
+    }
+}
+
+test "KnowledgeBase.search_context returns empty string when nothing matches or top_k is zero" {
+    provide { Vectors.Memory, Embedder.Hash(128) } {
+        let kb = KnowledgeBase { name: "empty-kb" }
+        assert kb.search_context("anything", 5) == ""
+
+        let _ = kb.add_page("p1", "Note", "Some searchable content here.")
+        assert kb.search_context("searchable", 0) == ""
+    }
+}
+
+test "KnowledgeBase isolates pages across knowledge base namespaces" {
+    provide { Vectors.Memory, Embedder.Hash(128) } {
+        let product = KnowledgeBase { name: "product" }
+        let internal = KnowledgeBase { name: "internal" }
+        let _ = product.add_page("p1", "Public Roadmap", "Customer feature timeline for Q4 launch.")
+        let _ = internal.add_page("p1", "Security Runbook", "Rotate production API keys every ninety days.")
+
+        let prod_ctx = product.search_context("Rotate production API keys", 3)
+        assert prod_ctx.contains("[Public Roadmap]")
+        assert !prod_ctx.contains("[Security Runbook]")
+
+        let int_ctx = internal.search_context("Customer feature timeline", 3)
+        assert int_ctx.contains("[Security Runbook]")
+        assert !int_ctx.contains("[Public Roadmap]")
+    }
+}

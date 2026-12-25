@@ -1,0 +1,153 @@
+namespace bloody
+
+test "sleep_until_at sleeps before wake time and replays after completion" {
+    provide { Storage.Memory } {
+        let sleeping = try {
+            let _ = run<bool>("sleep-at") { r =>
+                r.sleep_until_at("pause", 1_000u64, 500u64)?
+                true
+            }?
+            ""
+        } catch {
+            Error.Sleeping { name, until_ms } => "$name:$until_ms",
+            _ => ?,
+        }
+        assert sleeping == "pause:1000"
+
+        let done_at_wake = run<bool>("sleep-at") { r =>
+            r.sleep_until_at("pause", 1_000u64, 1_000u64)?
+            true
+        }?
+        assert done_at_wake
+
+        let replayed_behind = run<bool>("sleep-at") { r =>
+            r.sleep_until_at("pause", 1_000u64, 100u64)?
+            true
+        }?
+        assert replayed_behind
+    }
+}
+
+test "sleep_until reads clock time and resumes once reached" {
+    provide { Storage.Memory, std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        let first = try {
+            let _ = run<bool>("sleep-clk") { r =>
+                r.sleep_until("wait", 250u64)?
+                true
+            }?
+            0u64
+        } catch {
+            Error.Sleeping { until_ms, .. } => until_ms,
+            _ => ?,
+        }
+        assert first == 250u64
+
+        std.sys.Clock.Test.advance(std.time.millis(250))
+        let resumed = run<bool>("sleep-clk") { r =>
+            r.sleep_until("wait", 250u64)?
+            true
+        }?
+        assert resumed
+    }
+}
+
+test "spawn_id is deterministic and unique across child scopes" {
+    provide { Storage.Memory } {
+        let first = run<(str, str)>("parent-spawn") { r =>
+            let top = r.spawn_id("worker")?
+            let nested = r.child<str>("sub") { sub =>
+                sub.spawn_id("worker")?
+            }?
+            (top, nested)
+        }?
+        assert first == ("parent-spawn/worker", "parent-spawn/sub/worker")
+
+        let second = run<(str, str)>("parent-spawn") { r =>
+            let top = r.spawn_id("worker")?
+            let nested = r.child<str>("sub") { sub =>
+                sub.spawn_id("worker")?
+            }?
+            (top, nested)
+        }?
+        assert second == ("parent-spawn/worker", "parent-spawn/sub/worker")
+    }
+}
+
+test "schedule every_ms computes next run, due state, and deterministic run id" {
+    let s = Schedule.every_ms("poll", 5_000u64)
+    assert s.next_run_ms(0u64) == 5_000u64
+    assert s.next_run_ms(4_999u64) == 5_000u64
+    assert s.next_run_ms(5_000u64) == 10_000u64
+    assert !s.is_due(0u64, 4_999u64)
+    assert s.is_due(0u64, 5_000u64)
+    assert s.is_due(0u64, 12_345u64)
+    assert s.run_id(5_000u64) == "schedule/poll/5000"
+}
+
+test "schedule parse_cron handles valid expressions and computes UTC ticks" {
+    let hourly = Schedule.parse_cron("hourly", "0 * * * *")?
+    assert hourly.next_run_ms(0u64) == 3_600_000u64
+    assert hourly.next_run_ms(3_599_999u64) == 3_600_000u64
+    assert hourly.next_run_ms(3_600_000u64) == 7_200_000u64
+
+    let daily = Schedule.parse_cron("daily", "30 9 * * *")?
+    assert daily.next_run_ms(0u64) == 34_200_000u64
+    assert daily.next_run_ms(34_200_000u64) == 120_600_000u64
+
+    let monday = Schedule.parse_cron("monday", "0 8 * * 1")?
+    assert monday.next_run_ms(0u64) == 374_400_000u64
+
+    let leap = Schedule.parse_cron("leap", "0 0 29 2 *")?
+    assert leap.next_run_ms(1_709_164_740_000u64) == 1_709_164_800_000u64
+}
+
+test "schedule parse_cron rejects invalid field counts and out-of-range values" {
+    let invalid: Vec<str> = [
+        "",
+        "0 9 * *",
+        "0 9 * * 1 2026",
+        "60 * * * *",
+        "0 24 * * *",
+        "0 0 0 * *",
+        "0 0 32 * *",
+        "0 0 * 13 *",
+        "0 0 * * 7",
+        "0 abc * * *",
+    ]
+    for expr in invalid {
+        let rejected = try {
+            let _ = Schedule.parse_cron("bad", expr)?
+            false
+        } catch {
+            ScheduleError.InvalidExpr { .. } => true,
+        }
+        assert rejected
+    }
+}
+
+test "watch supports resumable catch-up and returns empty past end" {
+    provide { Storage.Memory } {
+        let _ = run<u64>("watch-r") { r =>
+            let a = r.step<u64>("one") { 10 }?
+            r.step<u64>("two") { a + 5 }?
+        }?
+
+        let all = watch("watch-r", 0u64)?
+        assert all == [
+            LogRecord { index: 0u64, step: "one", output: "10" },
+            LogRecord { index: 1u64, step: "two", output: "15" },
+        ]
+
+        let tail = watch("watch-r", 1u64)?
+        assert tail == [
+            LogRecord { index: 1u64, step: "two", output: "15" },
+        ]
+
+        let empty = watch("watch-r", 2u64)?
+        assert empty.is_empty()
+
+        let beyond = watch("watch-r", 99u64)?
+        assert beyond.is_empty()
+    }
+}

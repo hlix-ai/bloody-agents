@@ -1,0 +1,66 @@
+namespace bloody.sql
+
+test "postgres storage satisfies storage contract" {
+    provide { InMemorySqlDriver, PostgresStorage } {
+        bloody.testkit.storage()?
+    }
+}
+
+test "d1 storage satisfies storage contract" {
+    provide { InMemorySqlDriver, D1Storage } {
+        bloody.testkit.storage()?
+    }
+}
+
+test "hostile sql run id stays isolated in postgres and d1" {
+    let hostile = "'; DROP TABLE bloody_entries; --"
+    provide { InMemorySqlDriver, PostgresStorage } {
+        assert_hostile_isolated(hostile)?
+    }
+    provide { InMemorySqlDriver, D1Storage } {
+        assert_hostile_isolated(hostile)?
+    }
+}
+
+test "schemas define lock and entry tables" {
+    assert POSTGRES_SCHEMA.contains("CREATE TABLE IF NOT EXISTS bloody_locks")
+    assert POSTGRES_SCHEMA.contains("log_id TEXT PRIMARY KEY")
+    assert POSTGRES_SCHEMA.contains("CREATE TABLE IF NOT EXISTS bloody_entries")
+    assert POSTGRES_SCHEMA.contains("seq BIGINT NOT NULL")
+    assert POSTGRES_SCHEMA.contains("PRIMARY KEY (log_id, seq)")
+
+    assert D1_SCHEMA.contains("CREATE TABLE IF NOT EXISTS bloody_locks")
+    assert D1_SCHEMA.contains("log_id TEXT PRIMARY KEY")
+    assert D1_SCHEMA.contains("CREATE TABLE IF NOT EXISTS bloody_entries")
+    assert D1_SCHEMA.contains("seq INTEGER NOT NULL")
+    assert D1_SCHEMA.contains("PRIMARY KEY (log_id, seq)")
+}
+
+test "in-memory sql driver rejects unknown statements and invalid sequence" {
+    provide { InMemorySqlDriver } {
+        let bad_exec: Result<u64, SqlError> = try SqlDriver.exec("DROP TABLE bloody_entries", [])
+        assert bad_exec is .Err(SqlError.Failed { .. })
+
+        let bad_query: Result<Vec<Vec<str>>, SqlError> = try SqlDriver.query("SELECT * FROM bloody_entries", [])
+        assert bad_query is .Err(SqlError.Failed { .. })
+
+        let bad_seq: Result<u64, SqlError> = try SqlDriver.exec(PG_INSERT_FIRST_ENTRY, ["run-1", "not-a-number", "entry"])
+        assert bad_seq is .Err(SqlError.Failed { .. })
+    }
+}
+
+priv fn assert_hostile_isolated(hostile: str) needs { bloody.Storage, std.test.Asserts } fails { bloody.Storage.Error } {
+    assert bloody.Storage.open("normal")? == []
+    bloody.Storage.append("normal", 0, "ok")?
+    bloody.Storage.close("normal")
+
+    assert bloody.Storage.open(hostile)? == []
+    bloody.Storage.append(hostile, 0, "isolated-0")?
+    bloody.Storage.append(hostile, 1, "isolated-1")?
+    bloody.Storage.close(hostile)
+
+    assert bloody.Storage.open("normal")? == ["ok"]
+    bloody.Storage.close("normal")
+    assert bloody.Storage.open(hostile)? == ["isolated-0", "isolated-1"]
+    bloody.Storage.close(hostile)
+}

@@ -1,0 +1,22 @@
+/// Semantic message recall scoped per conversation thread.
+namespace bloody.search
+
+/// Entry points for storing and retrieving semantically similar thread messages.
+@derive(Copy, Eq, Show)
+pub struct Recall {}
+
+/// Embeds and saves `text` as `msg_id` under the thread namespace `"recall/$thread_id"`.
+pub fn Recall.remember(thread_id: str, msg_id: str, text: str) needs { Vectors, Embedder } {
+    let vec = Embedder.embed(text)
+    Vectors.upsert("recall/$thread_id", VectorDoc {
+        id: msg_id.clone(),
+        text: text.clone(),
+        vector: vec,
+        metadata: thread_id.clone(),
+    })
+}
+
+/// Returns up to `top_k` messages from thread `thread_id` most similar to `question`.
+pub fn Recall.search(thread_id: str, question: str, top_k: u64) -> Vec<Hit> needs { Vectors, Embedder } {
+    query("recall/$thread_id", question, top_k)
+}

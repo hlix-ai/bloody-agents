@@ -1,0 +1,140 @@
+/// Speech-to-text and text-to-speech service abstraction with durable run steps.
+namespace bloody.voice
+
+/// Audio encoding format for voice clips and speech synthesis.
+@derive(Copy, Eq, Show, std.Json)
+pub enum AudioFormat {
+    Wav,
+    Mp3,
+    Opus,
+    Pcm16,
+}
+
+/// Encoded audio payload passed to or returned from a `Voice` provider.
+@derive(Eq, Show, std.Json)
+pub struct AudioClip {
+    pub format: AudioFormat,
+    pub sample_rate: u32 = 16000,
+    pub base64_data: str,
+}
+
+/// Transcribed text produced by `Voice.listen`.
+@derive(Eq, Show, std.Json)
+pub struct Transcript {
+    pub text: str,
+    pub language: str = "en",
+    pub duration_ms: u64 = 0,
+}
+
+/// Synthesis configuration passed to `Voice.speak`.
+@derive(Eq, Show, std.Json)
+pub struct SpeechOptions {
+    pub format: AudioFormat = .Mp3,
+    pub speed_pct: u16 = 100,
+    pub voice: str = "default",
+}
+
+/// Errors returned by `Voice` operations.
+@derive(Eq, Show)
+pub enum VoiceError {
+    EmptyInput,
+    UnsupportedFormat { format: AudioFormat },
+    Provider { why: str },
+}
+
+/// Speech-to-text and text-to-speech capability interface.
+pub shareable service Voice {
+    /// Transcribes `audio` into text.
+    fn listen(audio: AudioClip) -> Transcript fails { VoiceError }
+    /// Synthesizes `text` into an audio clip using `opts`.
+    fn speak(text: str, opts: SpeechOptions) -> AudioClip fails { VoiceError }
+}
+
+/// Read-only call counters exposed by `Voice.Fake`.
+pub shareable service Voice.Stats {
+    /// Returns the number of `Voice.listen` calls made.
+    fn listen_calls() -> u64
+    /// Returns the number of `Voice.speak` calls made.
+    fn speak_calls() -> u64
+}
+
+@derive(Copy)
+priv struct FakeVoiceState {
+    next_index: u64,
+    listen_count: u64,
+    speak_count: u64,
+}
+
+/// Deterministic offline `Voice` implementation backed by scripted transcripts.
+pub layer Voice.Fake(move transcripts: Vec<Transcript>): Voice, Voice.Stats {
+    let state: std.sync.Mutex<FakeVoiceState> = std.sync.Mutex.new(FakeVoiceState {
+        next_index: 0u64,
+        listen_count: 0u64,
+        speak_count: 0u64,
+    })
+
+    fn listen(audio: AudioClip) -> Transcript fails { VoiceError } {
+        let outcome: Result<Transcript, VoiceError> = state.with { mut s =>
+            s.listen_count += 1u64
+            if audio.base64_data.is_empty() {
+                Result.Err(VoiceError.EmptyInput)
+            } else if s.next_index >= transcripts.len() {
+                let missing_number = s.next_index + 1u64
+                Result.Err(VoiceError.Provider {
+                    why: "fake voice has no transcript number $missing_number",
+                })
+            } else {
+                let picked = transcripts[s.next_index].clone()
+                s.next_index += 1u64
+                Result.Ok(picked)
+            }
+        }
+        match move outcome {
+            .Ok(transcript) => transcript,
+            .Err(err) => fail err,
+        }
+    }
+
+    fn speak(text: str, opts: SpeechOptions) -> AudioClip fails { VoiceError } {
+        let outcome: Result<AudioClip, VoiceError> = state.with { mut s =>
+            s.speak_count += 1u64
+            if text.is_empty() {
+                Result.Err(VoiceError.EmptyInput)
+            } else {
+                Result.Ok(AudioClip {
+                    format: opts.format,
+                    sample_rate: 16000u32,
+                    base64_data: "audio:${opts.voice}:${text.len()}",
+                })
+            }
+        }
+        match move outcome {
+            .Ok(clip) => clip,
+            .Err(err) => fail err,
+        }
+    }
+
+    fn listen_calls() -> u64 {
+        state.with { s => s.listen_count }
+    }
+
+    fn speak_calls() -> u64 {
+        state.with { s => s.speak_count }
+    }
+}
+
+/// Transcribes `audio` once and saves the result under `name` so replays skip `Voice.listen`.
+pub fn listen_step(r: bloody.Run, name: str, audio: AudioClip) -> Transcript needs { bloody.Storage, Voice } fails { bloody.Error, VoiceError } {
+    if r.saved<Transcript>(name)? is .Some(saved) { return saved }
+    let transcript = Voice.listen(audio)?
+    r.save(name, transcript)?
+    transcript
+}
+
+/// Synthesizes `text` once and saves the clip under `name` so replays skip `Voice.speak`.
+pub fn speak_step(r: bloody.Run, name: str, text: str, opts: SpeechOptions) -> AudioClip needs { bloody.Storage, Voice } fails { bloody.Error, VoiceError } {
+    if r.saved<AudioClip>(name)? is .Some(saved) { return saved }
+    let clip = Voice.speak(text, opts)?
+    r.save(name, clip)?
+    clip
+}

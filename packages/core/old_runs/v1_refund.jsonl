@@ -1,0 +1,3 @@
+{"v":1,"step":"load","out":"{\"cents\":4200}"}
+{"v":1,"step":"approve","out":"true"}
+{"v":1,"step":"pay","out":"{\"Paid\":{\"cents\":4200,\"key\":\"refund-42/pay\"}}"}

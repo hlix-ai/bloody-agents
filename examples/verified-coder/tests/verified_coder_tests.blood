@@ -1,0 +1,104 @@
+namespace verified_coder
+
+priv service PromptSpy {
+    fn prompts() -> Vec<str>
+}
+
+priv layer RecordingScriptedModels(responses: Vec<str>): ai.Models, PromptSpy {
+    let next: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    let seen: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    fn answer(_model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        let prompt = ""
+        for msg in chat.messages {
+            if msg is .User { text, .. } { prompt.push(text) }
+        }
+        seen.with { mut list => list.push(prompt) }
+        let idx = next.with { mut n =>
+            let current = n
+            n += 1
+            current
+        }
+        if idx >= responses.len() {
+            fail ai.Error.Setup { why: "no scripted response left for call $idx" }
+        }
+        emit(.Text { text: responses[idx].clone() })
+        emit(.Done { stop: .End, usage: ai.Usage { input: 10, output: 10 } })
+    }
+    fn prompts() -> Vec<str> { seen.with { list => list.clone() } }
+}
+
+priv fn broken_candidate_json() -> str {
+    std.json.encode(Candidate {
+        files: [
+            CandidateFile {
+                path: "half.blood",
+                text: "namespace generated\n\n/// Half of `x`.\npub fn half(x: u64) -> u64 requires x % 2 == 0 ensures { r => r * 2 == x } { x / 2 }\n",
+            },
+            CandidateFile {
+                path: "half_tests.blood",
+                text: "namespace generated\n\ntest \"half of four\" { assert half(4) == 3 }\n",
+            },
+        ],
+    })
+}
+
+priv fn valid_candidate_json() -> str {
+    std.json.encode(Candidate {
+        files: [
+            CandidateFile {
+                path: "half.blood",
+                text: "namespace generated\n\n/// Half of `x`.\npub fn half(x: u64) -> u64 requires x % 2 == 0 ensures { r => r * 2 == x } { x / 2 }\n",
+            },
+            CandidateFile {
+                path: "half_tests.blood",
+                text: "namespace generated\n\ntest \"half of four\" { assert half(4) == 2 }\n",
+            },
+        ],
+    })
+}
+
+test "repair loop recovers from a refused candidate on attempt two" {
+    let responses: Vec<str> = [broken_candidate_json(), valid_candidate_json()]
+    provide {
+        std.sys.Host,
+        bloody.Storage.Memory,
+        RecordingScriptedModels(responses),
+    } {
+        let model = ai.anthropic("coder-model", "offline-key")
+        let verified = repair_until_verified(
+            "repair-ok",
+            model,
+            "Implement half(x) with requires/ensures and tests.",
+            3,
+        )?
+        assert verified.files().len() == 2
+        assert verified.tests() >= 1
+        let prompts = PromptSpy.prompts()
+        assert prompts.len() == 2
+        assert prompts[1].contains("Tests failed:")
+    }
+}
+
+test "repair loop fails with Refused when every attempt fails verification" {
+    let responses: Vec<str> = [broken_candidate_json(), broken_candidate_json()]
+    provide {
+        std.sys.Host,
+        bloody.Storage.Memory,
+        RecordingScriptedModels(responses),
+    } {
+        let model = ai.anthropic("coder-model", "offline-key")
+        let refused = try {
+            let _ = repair_until_verified(
+                "repair-fail",
+                model,
+                "Implement half(x) with requires/ensures and tests.",
+                2,
+            )?
+            false
+        } catch {
+            bloody.verified.Refused.Tests { .. } => true,
+            _ => ?,
+        }
+        assert refused
+    }
+}

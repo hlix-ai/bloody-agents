@@ -1,0 +1,105 @@
+namespace eval_suite
+
+priv service SpyReport {
+    fn saw_secret() -> bool
+    fn saw_redacted() -> bool
+}
+
+priv layer RedactSpy: ai.Models, SpyReport {
+    let seen_secret: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+    let seen_redacted: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+    fn answer(_model: ai.Model, chat: ai.Chat, emit: |move ai.Event|) fails { ai.Error } {
+        let body = chat.system.clone()
+        for msg in chat.messages {
+            if msg is .User { text, .. } { body.push(text) }
+        }
+        if body.contains("sk-test-key") || body.contains("secret-token") {
+            seen_secret.with { mut v => v = true }
+        }
+        if body.contains("[REDACTED]") {
+            seen_redacted.with { mut v => v = true }
+        }
+        emit(.Text { text: "ok" })
+        emit(.Done { stop: .End, usage: ai.Usage { input: 2, output: 1 } })
+    }
+    fn saw_secret() -> bool { seen_secret.with { v => v } }
+    fn saw_redacted() -> bool { seen_redacted.with { v => v } }
+}
+
+test "run_eval computes deterministic scores, judge verdict, budget block and telemetry" {
+    let summary = run_eval()?
+    assert summary.scores.exact == 1.0
+    assert summary.scores.contains_all == 1.0
+    assert summary.scores.length == 1.0
+    assert summary.scores.json_valid == 1.0
+    assert summary.scores.average == 1.0
+    assert summary.scores.judge == 0.95
+    assert summary.budget_blocked
+    assert summary.telemetry_events == 4
+}
+
+test "Redact masks sensitive values before they reach the model" {
+    provide {
+        bloody.Storage.Memory,
+        RedactSpy,
+        bloody.agents.Redact(["sk-test-key", "secret-token"]),
+    } {
+        let agent = bloody.agents.Agent {
+            name: "redact-check",
+            instructions: "Use key sk-test-key.",
+        }
+        let reply = bloody.run<str>("redact-run") { r =>
+            agent.ask(r, ai.anthropic("m", "k"), "token=secret-token")?
+        }?
+        assert reply == "ok"
+        assert !SpyReport.saw_secret()
+        assert SpyReport.saw_redacted()
+    }
+}
+
+test "Budget rejects calls once token limit is reached" {
+    let script: Vec<Vec<ai.Event>> = [
+        [.Text { text: "first" }, .Done { stop: .End, usage: ai.Usage { input: 6, output: 4 } }],
+        [.Text { text: "second" }, .Done { stop: .End, usage: ai.Usage { input: 6, output: 4 } }],
+    ]
+    provide { bloody.Storage.Memory, ai.Fake(move script), bloody.agents.Budget(10) } {
+        let agent = bloody.agents.Agent { name: "budget-check", instructions: "" }
+        let model = ai.anthropic("m", "k")
+        let first = bloody.run<str>("budget-run-1") { r =>
+            agent.ask(r, model, "one")?
+        }?
+        assert first == "first"
+        let blocked = try {
+            let _ = bloody.run<str>("budget-run-2") { r =>
+                agent.ask(r, model, "two")?
+            }?
+            false
+        } catch {
+            ai.Error.Setup { .. } => true,
+            _ => ?,
+        }
+        assert blocked
+    }
+}
+
+test "Observe captures model.call and model.done events in Telemetry.Memory" {
+    let script: Vec<Vec<ai.Event>> = [
+        [.Text { text: "ok" }, .Done { stop: .End, usage: ai.Usage { input: 7, output: 3 } }],
+    ]
+    provide {
+        bloody.Storage.Memory,
+        bloody.Telemetry.Memory,
+        ai.Fake(move script),
+        bloody.agents.Observe,
+    } {
+        let agent = bloody.agents.Agent { name: "observe-check", instructions: "Ping." }
+        let reply = bloody.run<str>("observe-run") { r =>
+            agent.ask(r, ai.anthropic("eval-model", "k"), "ping")?
+        }?
+        assert reply == "ok"
+        assert bloody.Telemetry.Read.events() == [
+            .Custom { run_id: "eval-model", kind: "model.call", data: "messages=1" },
+            .Custom { run_id: "eval-model", kind: "model.done", data: "input=7,output=3" },
+        ]
+    }
+}

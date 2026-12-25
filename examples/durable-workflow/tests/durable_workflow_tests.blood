@@ -1,0 +1,108 @@
+namespace durable_workflow
+
+@derive(Copy, Eq, Hash, Show, std.Json, verify.Statechart)
+priv enum OrderChart {
+    @verify.Statechart(initial: true, to: "Checks, Rejected")
+    Validate { order_id: u64, cents: u64 },
+    @verify.Statechart(to: "Approval, Charge, Rejected")
+    Checks { order_id: u64, cents: u64 },
+    @verify.Statechart(to: "Charge, Rejected")
+    Approval { order_id: u64, cents: u64 },
+    @verify.Statechart(to: "Completed")
+    Charge { order_id: u64, cents: u64 },
+    @verify.Statechart(terminal: true)
+    Completed { order_id: u64, cents: u64 },
+    @verify.Statechart(terminal: true)
+    Rejected { order_id: u64 },
+}
+
+test "small orders under 5000 cents auto-approve and complete" {
+    provide { bloody.Storage.Memory, std.tasks.PoolTasks } {
+        let final_state = fulfill("small-order", 3, 2500)?
+        assert final_state == .Completed { order_id: 3, cents: 2500 }
+    }
+}
+
+test "large orders pause at 202 via HTTP dispatch, accept approval, and complete at 200" {
+    provide { bloody.Storage.Memory, std.tasks.PoolTasks } {
+        let waiting = handle_http(bloody.serve.Request {
+            method: .POST,
+            path: "/runs/order-7",
+            body: r#"{"order_id":7,"cents":7500}"#,
+        })
+        assert waiting.status == 202
+        let waiting_reply = std.json.decode<bloody.serve.RunReply>(waiting.body)?
+        assert waiting_reply == bloody.serve.RunReply {
+            id: "order-7",
+            status: "waiting",
+            step: .Some("approve"),
+            ask: .Some("Approve order 7 for 7500 cents?"),
+        }
+
+        let answered = handle_http(bloody.serve.Request {
+            method: .POST,
+            path: "/runs/order-7/answer",
+            body: r#"{"step":"approve","value":"true"}"#,
+        })
+        assert answered.status == 200
+        let answered_reply = std.json.decode<bloody.serve.RunReply>(answered.body)?
+        assert answered_reply == bloody.serve.RunReply {
+            id: "order-7",
+            status: "answered",
+            step: .Some("approve"),
+        }
+
+        let done = handle_http(bloody.serve.Request {
+            method: .POST,
+            path: "/runs/order-7",
+            body: r#"{"order_id":7,"cents":7500}"#,
+        })
+        assert done.status == 200
+        let done_reply = std.json.decode<bloody.serve.RunReply>(done.body)?
+        assert done_reply.id == "order-7"
+        assert done_reply.status == "done"
+        assert done_reply.output is .Some(_)
+        if done_reply.output is .Some(text) {
+            assert text.contains("Completed") && text.contains("7500")
+        }
+        assert fulfill("order-7", 7, 7500)? == .Completed { order_id: 7, cents: 7500 }
+
+        // Empty body defaults to 7500 cents and waits for approval.
+        let defaulted = handle_http(bloody.serve.Request {
+            method: .POST,
+            path: "/runs/order-default",
+        })
+        assert defaulted.status == 202
+        let defaulted_reply = std.json.decode<bloody.serve.RunReply>(defaulted.body)?
+        assert defaulted_reply.ask == .Some("Approve order 7 for 7500 cents?")
+    }
+}
+
+test "fulfill recovers cleanly after a crash on any early save" {
+    for dies_after in 0..5 {
+        let run_id = "crash-order-$dies_after"
+        provide { bloody.Storage.Memory, std.tasks.PoolTasks } {
+            let died = try {
+                provide { bloody.testkit.DieAfter(dies_after) } {
+                    let _ = fulfill(run_id, 42, 2500)?
+                }
+                false
+            } catch {
+                bloody.Error.Storage { error: bloody.Storage.Error.Failed { why } } => why == "died",
+                _ => ?,
+            }
+            assert died
+            let final_state = fulfill(run_id, 42, 2500)?
+            assert final_state == .Completed { order_id: 42, cents: 2500 }
+        }
+    }
+}
+
+test "order workflow statechart renders Mermaid diagram" {
+    let diagram = verify.render_enum_statechart<OrderChart>("fulfill")
+    assert diagram.contains("stateDiagram-v2")
+    assert diagram.contains("Validate")
+    assert diagram.contains("Approval")
+    assert diagram.contains("Completed")
+    assert diagram.contains("Rejected")
+}

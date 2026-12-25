@@ -1,0 +1,162 @@
+namespace bloody.serve
+
+priv fn policy_sample_tokens() -> Map<str, Principal> {
+    let tokens: Map<str, Principal> = Map.new()
+    tokens.insert("tok-admin", Principal { id: "alice", roles: ["admin", "ops"] })
+    tokens.insert("tok-reader", Principal { id: "bob", roles: ["reader"] })
+    tokens.insert("tok-guest", Principal { id: "eve", roles: [] })
+    tokens
+}
+
+priv layer PolicyForbiddenAuth: Auth {
+    fn verify(_req: Request) -> Principal fails { AuthError } {
+        fail AuthError.Forbidden { why: "revoked" }
+    }
+}
+
+test "Policy.authorize enforces role-scoped rules, wildcard rules, first match and default deny" {
+    let policy = Policy {}
+    policy.allow(.POST, "/runs/:id", ["admin", "ops"])
+    policy.allow(.POST, "/runs/:id", [])
+    policy.allow(.GET, "/runs/:id/watch", [])
+
+    let admin = Principal { id: "alice", roles: ["admin"] }
+    let reader = Principal { id: "bob", roles: ["reader"] }
+    let guest = Principal { id: "eve", roles: [] }
+
+    assert policy.authorize(admin, Request { method: .POST, path: "/runs/r1" })
+    assert !policy.authorize(reader, Request { method: .POST, path: "/runs/r1" })
+    assert policy.authorize(guest, Request { method: .GET, path: "/runs/r1/watch" })
+    assert !policy.authorize(admin, Request { method: .DELETE, path: "/runs/r1" })
+    assert !policy.authorize(admin, Request { method: .GET, path: "/other" })
+}
+
+test "dispatch_policy keeps health public, requires auth and denies unmatched requests by default" {
+    provide { bloody.Storage.Memory, Auth.Bearer(policy_sample_tokens()) } {
+        let empty = Policy {}
+        let health = dispatch_policy(Request { method: .GET, path: "/health" }, empty) { _p, _id, _body => .Ok("") }
+        assert health.status == 200
+        assert health.body == r#"{"status":"ok"}"#
+
+        let missing = dispatch_policy(Request { method: .POST, path: "/runs/p1" }, empty) { _p, _id, _body => .Ok("") }
+        assert missing.status == 401
+
+        let invalid = dispatch_policy(Request {
+            method: .POST,
+            path: "/runs/p1",
+            headers: [Header { name: "Authorization", value: "Bearer bad-token" }],
+        }, empty) { _p, _id, _body => .Ok("") }
+        assert invalid.status == 401
+
+        let denied = dispatch_policy(Request {
+            method: .POST,
+            path: "/runs/p1",
+            headers: [Header { name: "Authorization", value: "Bearer tok-admin" }],
+        }, empty) { _p, _id, _body => .Ok("") }
+        assert denied.status == 403
+        assert denied.body == r#"{"error":"forbidden by policy"}"#
+    }
+}
+
+test "dispatch_policy maps AuthError.Forbidden to 403" {
+    provide { bloody.Storage.Memory, PolicyForbiddenAuth } {
+        let policy = Policy {}
+        policy.allow(.POST, "/runs/:id", [])
+        let resp = dispatch_policy(Request { method: .POST, path: "/runs/f1" }, policy) { _p, _id, _body => .Ok("") }
+        assert resp.status == 403
+    }
+}
+
+test "dispatch_policy enforces roles on POST /runs/:id, POST /runs/:id/answer and GET /runs/:id/watch" {
+    provide { bloody.Storage.Memory, Auth.Bearer(policy_sample_tokens()) } {
+        let policy = Policy {}
+        policy.allow(.POST, "/runs/:id", ["admin"])
+        policy.allow(.POST, "/runs/:id/answer", ["ops"])
+        policy.allow(.GET, "/runs/:id/watch", [])
+
+        let start_denied = dispatch_policy(Request {
+            method: .POST,
+            path: "/runs/pr1",
+            headers: [Header { name: "Authorization", value: "Bearer tok-reader" }],
+        }, policy) { _p, _id, _body => .Ok("") }
+        assert start_denied.status == 403
+        assert start_denied.body == r#"{"error":"forbidden by policy"}"#
+
+        let start_ok = dispatch_policy(Request {
+            method: .POST,
+            path: "/runs/pr1",
+            headers: [Header { name: "Authorization", value: "Bearer tok-admin" }],
+            body: "go",
+        }, policy) { principal, id, body =>
+            let out: Result<str, bloody.Error> = try {
+                bloody.run<str>(id) { r =>
+                    if r.wait_for<bool>("approve", "Ship it?")? {
+                        "${principal.id}:$body:yes"
+                    } else {
+                        "${principal.id}:$body:no"
+                    }
+                }?
+            }
+            out
+        }
+        assert start_ok.status == 202
+
+        let answer_denied = dispatch_policy(Request {
+            method: .POST,
+            path: "/runs/pr1/answer",
+            headers: [Header { name: "Authorization", value: "Bearer tok-reader" }],
+            body: r#"{"step":"approve","value":"true"}"#,
+        }, policy) { _p, _id, _body => .Ok("") }
+        assert answer_denied.status == 403
+        assert answer_denied.body == r#"{"error":"forbidden by policy"}"#
+
+        let answer_ok = dispatch_policy(Request {
+            method: .POST,
+            path: "/runs/pr1/answer",
+            headers: [Header { name: "Authorization", value: "Bearer tok-admin" }],
+            body: r#"{"step":"approve","value":"true"}"#,
+        }, policy) { _p, _id, _body => .Ok("") }
+        assert answer_ok.status == 200
+        let ans_reply = std.json.decode<RunReply>(answer_ok.body)?
+        assert ans_reply == RunReply { id: "pr1", status: "answered", step: .Some("approve") }
+
+        let finish_ok = dispatch_policy(Request {
+            method: .POST,
+            path: "/runs/pr1",
+            headers: [Header { name: "Authorization", value: "Bearer tok-admin" }],
+            body: "go",
+        }, policy) { principal, id, body =>
+            let out: Result<str, bloody.Error> = try {
+                bloody.run<str>(id) { r =>
+                    if r.wait_for<bool>("approve", "Ship it?")? {
+                        "${principal.id}:$body:yes"
+                    } else {
+                        "${principal.id}:$body:no"
+                    }
+                }?
+            }
+            out
+        }
+        assert finish_ok.status == 200
+        let done_reply = std.json.decode<RunReply>(finish_ok.body)?
+        assert done_reply == RunReply { id: "pr1", status: "done", output: .Some("alice:go:yes") }
+
+        let watch_ok = dispatch_policy(Request {
+            method: .GET,
+            path: "/runs/pr1/watch?from=0",
+            headers: [Header { name: "Authorization", value: "Bearer tok-guest" }],
+        }, policy) { _p, _id, _body => .Ok("") }
+        assert watch_ok.status == 200
+        assert watch_ok.body.contains("event: step")
+
+        let watch_denied_policy = Policy {}
+        watch_denied_policy.allow(.GET, "/runs/:id/watch", ["admin"])
+        let watch_denied = dispatch_policy(Request {
+            method: .GET,
+            path: "/runs/pr1/watch",
+            headers: [Header { name: "Authorization", value: "Bearer tok-reader" }],
+        }, watch_denied_policy) { _p, _id, _body => .Ok("") }
+        assert watch_denied.status == 403
+        assert watch_denied.body == r#"{"error":"forbidden by policy"}"#
+    }
+}

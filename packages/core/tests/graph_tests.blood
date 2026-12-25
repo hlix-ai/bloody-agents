@@ -1,0 +1,62 @@
+namespace bloody
+
+@derive(Copy, Eq, Hash, Show, std.Json, verify.Statechart)
+priv enum Refund {
+    @verify.Statechart(initial: true, to: "Ask, Paid")
+    Check { cents: u64 },
+    @verify.Statechart(to: "Paid, Refused")
+    Ask { cents: u64 },
+    @verify.Statechart(terminal: true)
+    Paid { cents: u64 },
+    @verify.Statechart(terminal: true)
+    Refused,
+}
+
+priv fn refund(amount: u64) -> Refund needs { Storage } fails { Error } {
+    run<Refund>("g$amount") { r =>
+        r.graph<Refund>("refund", .Check { cents: amount }, 10) { node =>
+            match node {
+                .Check { cents } => if cents < 1000 { .Some(.Paid { cents }) } else { .Some(.Ask { cents }) },
+                .Ask { cents } => if r.wait_for<bool>("ok", "Pay $cents?")? { .Some(.Paid { cents }) } else { .Some(.Refused) },
+                .Paid { .. } | .Refused => .None,
+            }
+        }?
+    }?
+}
+
+test "a graph branches, waits for a person and goes on" {
+    provide { Storage.Memory } {
+        assert refund(500)? == .Paid { cents: 500 }
+        assert (try {
+            let _ = refund(5000)?
+            ""
+        } catch {
+            Error.Waiting { ask, .. } => ask,
+            _ => ?,
+        }) == "Pay 5000?"
+        assert answer("g5000", "ok", false)?
+        assert refund(5000)? == .Refused
+    }
+}
+
+test "a graph stops when it exceeds max_moves" {
+    provide { Storage.Memory } {
+        let stopped = try {
+            let _ = run<Refund>("loop-g") { r =>
+                r.graph<Refund>("spin", .Check { cents: 10 }, 3) { node =>
+                    .Some(node)
+                }?
+            }?
+            false
+        } catch {
+            Error.TooManyMoves { graph } => graph == "spin",
+            _ => ?,
+        }
+        assert stopped
+    }
+}
+
+test "a graph can draw itself" {
+    let drawing = verify.render_enum_statechart<Refund>("refund")
+    assert drawing.contains("stateDiagram-v2") && drawing.contains("Refused")
+}

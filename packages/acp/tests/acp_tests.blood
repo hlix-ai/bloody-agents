@@ -1,0 +1,264 @@
+namespace bloody.acp
+
+priv fn sample_meta() -> AgentMeta {
+    AgentMeta {
+        name: "demo-acp",
+        version: "0.1.0",
+    }
+}
+
+priv fn dispatch_sample_prompt(session_id: str, text: str) -> Result<str, bloody.Error> {
+    if text == "wait" {
+        return .Err(bloody.Error.Waiting { name: "approve", ask: "Approve $session_id?" })
+    }
+    if text == "max" {
+        return .Err(bloody.Error.TooManyMoves { graph: "planner" })
+    }
+    if text == "timeout" {
+        return .Err(bloody.Error.TimedOut { step: "run", elapsed_ms: 20u64, limit_ms: 10u64 })
+    }
+    .Ok("reply:$session_id:$text")
+}
+
+priv fn post_acp(body: str) -> bloody.serve.Response needs { bloody.Storage } {
+    handle_acp(
+        bloody.serve.Request {
+            method: .POST,
+            path: "/acp",
+            body: body.clone(),
+        },
+        sample_meta(),
+    ) { session_id, text =>
+        dispatch_sample_prompt(session_id, text)
+    }
+}
+
+priv fn assert_acp_error_code(resp: bloody.serve.Response, expected_code: i64) fails { std.json.Bad } {
+    assert resp.status == 200
+    assert resp.headers.len() == 1
+    assert resp.headers[0].name == "content-type" && resp.headers[0].value == "application/json"
+    let doc = std.json.Value.parse(resp.body)?
+    let .Some(err_obj) = doc.get_view("error") else {
+        assert false
+        return
+    }
+    let .Some(code_val) = err_obj.get_view("code") else {
+        assert false
+        return
+    }
+    assert code_val.as_i64() == .Some(expected_code)
+}
+
+priv fn load_persisted_session(session_id: str) -> Session needs { bloody.Storage } fails { bloody.Storage.Error, std.json.Bad } {
+    let log = "@acp/$session_id"
+    let entries = bloody.Storage.open(log)?
+    bloody.Storage.close(log)
+    assert !entries.is_empty()
+    let last = entries[entries.len() - 1].clone()
+    std.json.decode<Session>(last)?
+}
+
+priv layer LocalAcpTransport: AcpTransport needs { bloody.Storage } {
+    fn send(json_rpc: str) -> str {
+        let resp = post_acp(json_rpc)
+        resp.body
+    }
+}
+
+test "initialize returns protocolVersion and agentInfo" {
+    provide { bloody.Storage.Memory } {
+        let resp = post_acp(r#"{"jsonrpc":"2.0","id":"init-1","method":"initialize"}"#)
+        assert resp.status == 200
+        assert resp.headers.len() == 1
+        assert resp.headers[0].name == "content-type" && resp.headers[0].value == "application/json"
+        let doc = std.json.Value.parse(resp.body)?
+        if doc.get_view("id") is .Some(id_val) {
+            assert id_val.as_str() == .Some("init-1")
+        } else {
+            assert false
+        }
+        let .Some(res) = doc.get_view("result") else {
+            assert false
+            return
+        }
+        if res.get_view("protocolVersion") is .Some(ver) {
+            assert ver.as_u64() == .Some(PROTOCOL_VERSION)
+        } else {
+            assert false
+        }
+        let .Some(info) = res.get_view("agentInfo") else {
+            assert false
+            return
+        }
+        if info.get_view("name") is .Some(n) {
+            assert n.as_str() == .Some("demo-acp")
+        } else {
+            assert false
+        }
+        if info.get_view("version") is .Some(v) {
+            assert v.as_str() == .Some("0.1.0")
+        } else {
+            assert false
+        }
+    }
+}
+
+test "session/new creates a durable session and session/prompt returns EndTurn, Waiting, and MaxTurns" {
+    provide { bloody.Storage.Memory } {
+        let created = post_acp(r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"sessionId":"s-1","cwd":"/work"}}"#)
+        assert created.status == 200
+        let created_doc = std.json.Value.parse(created.body)?
+        let .Some(created_res) = created_doc.get_view("result") else {
+            assert false
+            return
+        }
+        if created_res.get_view("sessionId") is .Some(sid) {
+            assert sid.as_str() == .Some("s-1")
+        } else {
+            assert false
+        }
+        if created_res.get_view("active") is .Some(act) {
+            assert act.as_bool() == .Some(true)
+        } else {
+            assert false
+        }
+
+        let initial = load_persisted_session("s-1")?
+        assert initial == Session { id: "s-1", cwd: "/work", active: true, turns: 0 }
+
+        let end_resp = post_acp(r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s-1","text":"hello"}}"#)
+        let end_doc = std.json.Value.parse(end_resp.body)?
+        let .Some(end_res) = end_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let end_reply = std.json.decode<PromptReply>(end_res.encode())?
+        assert end_reply == PromptReply { session_id: "s-1", stop_reason: .EndTurn, output: "reply:s-1:hello" }
+
+        let wait_resp = post_acp(r#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s-1","text":"wait"}}"#)
+        let wait_doc = std.json.Value.parse(wait_resp.body)?
+        let .Some(wait_res) = wait_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let wait_reply = std.json.decode<PromptReply>(wait_res.encode())?
+        assert wait_reply == PromptReply { session_id: "s-1", stop_reason: .Waiting, output: "", ask: .Some("Approve s-1?") }
+
+        let max_resp = post_acp(r#"{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s-1","text":"max"}}"#)
+        let max_doc = std.json.Value.parse(max_resp.body)?
+        let .Some(max_res) = max_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let max_reply = std.json.decode<PromptReply>(max_res.encode())?
+        assert max_reply.session_id == "s-1"
+        assert max_reply.stop_reason == .MaxTurns
+        assert !max_reply.output.is_empty()
+
+        let timeout_resp = post_acp(r#"{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"s-1","text":"timeout"}}"#)
+        let timeout_doc = std.json.Value.parse(timeout_resp.body)?
+        let .Some(timeout_res) = timeout_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let timeout_reply = std.json.decode<PromptReply>(timeout_res.encode())?
+        assert timeout_reply.session_id == "s-1"
+        assert timeout_reply.stop_reason == .EndTurn
+        assert !timeout_reply.output.is_empty()
+
+        let after_turns = load_persisted_session("s-1")?
+        assert after_turns == Session { id: "s-1", cwd: "/work", active: true, turns: 4 }
+    }
+}
+
+test "session/cancel persists inactive state and blocks subsequent prompts" {
+    provide { bloody.Storage.Memory } {
+        let _new_resp = post_acp(r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"sessionId":"s-cancel"}}"#)
+        let cancel_resp = post_acp(r#"{"jsonrpc":"2.0","id":2,"method":"session/cancel","params":{"sessionId":"s-cancel"}}"#)
+        assert cancel_resp.status == 200
+        let cancel_doc = std.json.Value.parse(cancel_resp.body)?
+        let .Some(cancel_res) = cancel_doc.get_view("result") else {
+            assert false
+            return
+        }
+        if cancel_res.get_view("cancelled") is .Some(c) {
+            assert c.as_bool() == .Some(true)
+        } else {
+            assert false
+        }
+
+        let stored = load_persisted_session("s-cancel")?
+        assert stored == Session { id: "s-cancel", cwd: "", active: false, turns: 0 }
+
+        let blocked = post_acp(r#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s-cancel","text":"hello"}}"#)
+        let blocked_doc = std.json.Value.parse(blocked.body)?
+        let .Some(blocked_res) = blocked_doc.get_view("result") else {
+            assert false
+            return
+        }
+        let blocked_reply = std.json.decode<PromptReply>(blocked_res.encode())?
+        assert blocked_reply == PromptReply { session_id: "s-cancel", stop_reason: .Cancelled, output: "" }
+    }
+}
+
+test "handle_acp returns JSON-RPC error codes and 404 for non-ACP routes" {
+    provide { bloody.Storage.Memory } {
+        let parse_err = post_acp("{not json")
+        assert_acp_error_code(parse_err, -32700)?
+
+        let unknown_method = post_acp(r#"{"jsonrpc":"2.0","id":1,"method":"session/unknown"}"#)
+        assert_acp_error_code(unknown_method, -32601)?
+
+        let missing_session_prompt = post_acp(r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"missing","text":"hi"}}"#)
+        assert_acp_error_code(missing_session_prompt, -32602)?
+
+        let missing_session_cancel = post_acp(r#"{"jsonrpc":"2.0","id":3,"method":"session/cancel","params":{"sessionId":"missing"}}"#)
+        assert_acp_error_code(missing_session_cancel, -32602)?
+
+        let missing_params = post_acp(r#"{"jsonrpc":"2.0","id":4,"method":"session/new"}"#)
+        assert_acp_error_code(missing_params, -32602)?
+
+        let missing_text = post_acp(r#"{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"s-1"}}"#)
+        assert_acp_error_code(missing_text, -32602)?
+
+        let bad_cwd = post_acp(r#"{"jsonrpc":"2.0","id":6,"method":"session/new","params":{"sessionId":"s-bad","cwd":123}}"#)
+        assert_acp_error_code(bad_cwd, -32602)?
+
+        let wrong_path = handle_acp(
+            bloody.serve.Request { method: .POST, path: "/other" },
+            sample_meta(),
+        ) { session_id, text =>
+            dispatch_sample_prompt(session_id, text)
+        }
+        assert wrong_path.status == 404
+
+        let wrong_method = handle_acp(
+            bloody.serve.Request { method: .GET, path: "/acp" },
+            sample_meta(),
+        ) { session_id, text =>
+            dispatch_sample_prompt(session_id, text)
+        }
+        assert wrong_method.status == 404
+    }
+}
+
+test "AcpClient manages sessions over AcpTransport" {
+    provide { bloody.Storage.Memory } {
+        provide { LocalAcpTransport } {
+            let created = AcpClient.new_session("s-client", "/repo")
+            assert created == .Ok("s-client")
+
+            let reply = AcpClient.prompt("s-client", "ping")
+            assert reply == .Ok(PromptReply { session_id: "s-client", stop_reason: .EndTurn, output: "reply:s-client:ping" })
+
+            let cancelled = AcpClient.cancel("s-client")
+            assert cancelled == .Ok(true)
+
+            let after_cancel = AcpClient.prompt("s-client", "ping")
+            assert after_cancel == .Ok(PromptReply { session_id: "s-client", stop_reason: .Cancelled, output: "" })
+
+            let missing = AcpClient.prompt("nope", "ping")
+            assert missing is .Err(_)
+        }
+    }
+}

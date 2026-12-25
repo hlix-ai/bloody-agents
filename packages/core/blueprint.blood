@@ -1,0 +1,124 @@
+/// Declarative JSON workflow blueprints that validate and execute durably over a `Run`.
+namespace bloody
+
+/// One step in a declarative workflow blueprint.
+@derive(Eq, Show, std.Json)
+pub enum StepSpec {
+    Task { name: str, action: str, input: str = "" },
+    Wait { name: str, ask: str },
+    Sleep { name: str, until_ms: u64 },
+    Branch { name: str, condition_step: str, equals: str, then_steps: Vec<StepSpec>, else_steps: Vec<StepSpec> = [] },
+}
+
+/// A named, ordered workflow blueprint decoded from JSON or constructed directly.
+@derive(Eq, Show, std.Json)
+pub struct WorkflowSpec { pub name: str, pub steps: Vec<StepSpec> }
+
+/// Errors returned when decoding, validating, or executing a workflow blueprint.
+@derive(Eq, Show)
+pub enum BlueprintError {
+    InvalidJson { why: str },
+    EmptyWorkflow,
+    DuplicateStep { name: str },
+    EmptyName,
+    TaskFailed { step: str, why: str },
+}
+
+/// Decodes a `WorkflowSpec` from a JSON string.
+pub fn WorkflowSpec.from_json(text: str) -> WorkflowSpec fails { BlueprintError } {
+    try {
+        std.json.decode<WorkflowSpec>(text)?
+    } catch {
+        bad => fail BlueprintError.InvalidJson { why: "$bad" },
+    }
+}
+
+/// Checks that the workflow and every step (including branch nodes and nested steps) have non-empty, unique names.
+pub fn WorkflowSpec.validate(spec: WorkflowSpec) fails { BlueprintError } {
+    if spec.name.is_empty() { fail BlueprintError.EmptyName }
+    if spec.steps.is_empty() { fail BlueprintError.EmptyWorkflow }
+    let seen: Set<str> = Set.new()
+    validate_steps(spec.steps, mut seen)?
+}
+
+/// Validates and durably executes `spec` against `r`, returning each completed step's output keyed by step name.
+pub fn WorkflowSpec.execute(
+    spec: WorkflowSpec,
+    r: Run,
+    now_ms: u64,
+    on_task: (str, str, str) -> Result<str, str>,
+) -> Map<str, str> needs { Storage } fails { Error, BlueprintError } {
+    spec.validate()?
+    let outputs: Map<str, str> = Map.new()
+    execute_steps(spec.steps, r, now_ms, mut outputs, on_task)?
+    outputs
+}
+
+priv fn validate_steps(steps: Vec<StepSpec>, mut seen: Set<str>) fails { BlueprintError } {
+    for step in steps {
+        match step {
+            .Task { name, .. } => {
+                record_step_name(name, mut seen)?
+            },
+            .Wait { name, .. } => {
+                record_step_name(name, mut seen)?
+            },
+            .Sleep { name, .. } => {
+                record_step_name(name, mut seen)?
+            },
+            .Branch { name, then_steps, else_steps, .. } => {
+                record_step_name(name, mut seen)?
+                validate_steps(then_steps, mut seen)?
+                validate_steps(else_steps, mut seen)?
+            },
+        }
+    }
+}
+
+priv fn record_step_name(name: str, mut seen: Set<str>) fails { BlueprintError } {
+    if name.is_empty() { fail BlueprintError.EmptyName }
+    if !seen.insert(name.clone()) { fail BlueprintError.DuplicateStep { name: name.clone() } }
+}
+
+priv fn execute_steps(
+    steps: Vec<StepSpec>,
+    r: Run,
+    now_ms: u64,
+    mut outputs: Map<str, str>,
+    on_task: (str, str, str) -> Result<str, str>,
+) needs { Storage } fails { Error, BlueprintError } {
+    for step in steps {
+        match step {
+            .Task { name, action, input } => {
+                let out = match r.saved<str>(name)? {
+                    .Some(saved) => saved,
+                    .None => {
+                        let made = match on_task(name, action, input) {
+                            .Ok(value) => value,
+                            .Err(why) => fail BlueprintError.TaskFailed { step: name.clone(), why },
+                        }
+                        r.save(name, made)?
+                        made
+                    },
+                }
+                outputs.insert(name.clone(), out)
+            },
+            .Wait { name, ask } => {
+                let val = r.wait_for<str>(name, ask)?
+                outputs.insert(name.clone(), val)
+            },
+            .Sleep { name, until_ms } => {
+                r.sleep_until_at(name, until_ms, now_ms)?
+                outputs.insert(name.clone(), "awake")
+            },
+            .Branch { condition_step, equals, then_steps, else_steps, .. } => {
+                let actual = outputs.get_cloned(condition_step) ?? ""
+                if actual == equals {
+                    execute_steps(then_steps, r, now_ms, mut outputs, on_task)?
+                } else {
+                    execute_steps(else_steps, r, now_ms, mut outputs, on_task)?
+                }
+            },
+        }
+    }
+}

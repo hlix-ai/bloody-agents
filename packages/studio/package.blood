@@ -1,0 +1,9 @@
+/// Self-contained local HTTP run inspector UI and JSON API for debugging durable runs.
+Package {
+    name: "bloody.studio"
+    caps: []
+    deps: [
+        Dep { name: "bloody", caps: [] }
+        Dep { name: "bloody.serve", caps: [] }
+    ]
+}

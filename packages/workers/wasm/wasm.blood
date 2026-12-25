@@ -1,0 +1,137 @@
+/// WebAssembly exports and JSPI host bindings for Cloudflare Workers.
+namespace bloody.workers.wasm
+
+/// Host functions implemented by the Workers JavaScript runtime.
+/// Async calls may suspend the Wasm stack through JSPI until the host Promise resolves.
+pub shareable extern service Js {
+    fn fetch(url: [u8], headers: [u8], body: [u8]) -> u32 = "bloody_fetch";
+    fn next_len() -> u32 = "bloody_next_len";
+    fn next_take(mut into: [u8]) = "bloody_next_take";
+    fn emit(data: [u8]) = "bloody_emit";
+    fn storage_open(log: [u8]) -> i32 = "bloody_storage_open";
+    fn storage_entry_len(index: u32) -> u32 = "bloody_storage_entry_len";
+    fn storage_entry_take(index: u32, mut into: [u8]) = "bloody_storage_entry_take";
+    fn storage_append(log: [u8], at: u32, entry: [u8]) -> i32 = "bloody_storage_append";
+    fn storage_close(log: [u8]) = "bloody_storage_close";
+    fn now_ms() -> u64 = "bloody_now_ms";
+}
+
+/// Adapts byte-slice `Js` FFI calls to `bloody.workers.Bridge`.
+pub layer JsBridge: bloody.workers.Bridge needs { Js } {
+    fn fetch(url: str, headers: str, body: str) -> u16 {
+        Js.fetch(std.bytes.of_str(url), std.bytes.of_str(headers), std.bytes.of_str(body)).to_u16()
+    }
+    fn next_chunk() -> Vec<u8> {
+        let len = Js.next_len().to_u64()
+        if len == 0 { return [] }
+        let buf: Vec<u8> = Vec.filled(len, 0u8)
+        Js.next_take(mut buf)
+        buf
+    }
+    fn emit(data: str) {
+        Js.emit(std.bytes.of_str(data))
+    }
+    fn storage_open(log: str) -> bloody.workers.OpenResult {
+        let count = Js.storage_open(std.bytes.of_str(log))
+        if count == -1 { return .Busy }
+        if count < -1 { return .Failed { why: "host storage_open error $count" } }
+        let total = count.to_u32()
+        let entries: Vec<str> = Vec.with_capacity(total.to_u64())
+        let index: u32 = 0
+        while index < total {
+            let len = Js.storage_entry_len(index).to_u64()
+            let raw: Vec<u8> = Vec.filled(len, 0u8)
+            if len > 0 {
+                Js.storage_entry_take(index, mut raw)
+            }
+            entries.push(std.text.from_utf8_lossy(raw))
+            index += 1
+        }
+        .Entries { entries }
+    }
+    fn storage_append(log: str, at: u64, entry: str) -> bloody.workers.AppendResult {
+        let rc = Js.storage_append(std.bytes.of_str(log), at.to_u32(), std.bytes.of_str(entry))
+        if rc == 0 {
+            .Ok
+        } else if rc == -1 {
+            .Conflict
+        } else {
+            .Failed { why: "host storage_append error $rc" }
+        }
+    }
+    fn storage_close(log: str) {
+        Js.storage_close(std.bytes.of_str(log))
+    }
+    fn now_ms() -> u64 {
+        Js.now_ms()
+    }
+}
+
+priv fn run_probe_turn(agent: bloody.agents.Agent, model: ai.Model) -> Result<str, bloody.Error> needs { bloody.Storage, ai.Models } {
+    try {
+        bloody.run<str>("probe-1") { r =>
+            try {
+                agent.ask(r, model, "ping")?
+            } catch {
+                ai.Error.Provider { message, .. } => fail bloody.Error.Unreadable { step: "probe/0", why: message },
+                ai.Error.Setup { why } => fail bloody.Error.Unreadable { step: "probe/0", why },
+                ai.Error.Network { why } => fail bloody.Error.Unreadable { step: "probe/0", why },
+                ai.Error.TimedOut => fail bloody.Error.Unreadable { step: "probe/0", why: "timed out" },
+                ai.Error.Garbled { why } => fail bloody.Error.Unreadable { step: "probe/0", why },
+                ai.Error.Interrupted => fail bloody.Error.Unreadable { step: "probe/0", why: "interrupted" },
+                ai.Error.WrongShape { why, .. } => fail bloody.Error.Unreadable { step: "probe/0", why },
+                ai.Error.Server { why } => fail bloody.Error.Unreadable { step: "probe/0", why },
+                ai.Error.TooManySteps => fail bloody.Error.Unreadable { step: "probe/0", why: "too many steps" },
+                _ => ?,
+            }
+        }?
+    }
+}
+
+/// Runs an offline durable agent turn and confirms replay matches. Returns the output length (> 0 on success).
+@export("bloody_probe")
+pub fn probe() -> u32 {
+    let script: Vec<Vec<ai.Event>> = [
+        [.Text { text: "ready" }, .Done { stop: .End, usage: ai.Usage { input: 2, output: 1 } }],
+    ]
+    let agent = bloody.agents.Agent { name: "probe", instructions: "Reply concisely." }
+    let model = ai.anthropic("claude-sonnet-4-20250514", "offline")
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let first = run_probe_turn(agent, model)
+        let second = run_probe_turn(agent, model)
+        match (first, second) {
+            (.Ok(a), .Ok(b)) => if a == b { a.len().to_u32() } else { 0u32 },
+            _ => 0u32,
+        }
+    }
+}
+
+/// Decodes a JSON `bloody.serve.Request`, dispatches `/health`, `/runs/:id` and `/runs/:id/answer`
+/// under `WorkerStorage`, emits the JSON `bloody.serve.Response` via `Js.emit`, and returns the HTTP status code.
+@export("bloody_dispatch")
+pub fn dispatch_json(req_bytes: [u8]) -> u32 needs { Js } {
+    let raw: Result<str, std.Malformed> = try { std.text.from_utf8_slice(req_bytes)? }
+    let resp: bloody.serve.Response = match raw {
+        .Err(_) => bloody.serve.Response.error(400, "request body is not valid UTF-8"),
+        .Ok(text) => {
+            let decoded: Result<bloody.serve.Request, std.json.Bad> = try {
+                std.json.decode<bloody.serve.Request>(text)?
+            }
+            match decoded {
+                .Err(bad) => bloody.serve.Response.error(400, "invalid request JSON: $bad"),
+                .Ok(req) => provide { JsBridge, bloody.workers.WorkerStorage } {
+                    bloody.serve.dispatch(req) { id, body =>
+                        let out: Result<str, bloody.Error> = try {
+                            bloody.run<str>(id) { r =>
+                                r.step<str>("input") { body.clone() }?
+                            }?
+                        }
+                        out
+                    }
+                },
+            }
+        },
+    }
+    Js.emit(std.bytes.of_str(std.json.encode(resp)))
+    resp.status.to_u32()
+}

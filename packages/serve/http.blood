@@ -1,0 +1,104 @@
+/// HTTP requests, responses and path matching as plain values.
+namespace bloody.serve
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Method { GET, POST, PUT, DELETE, PATCH, OPTIONS, HEAD }
+
+@derive(Eq, Show, std.Json)
+pub struct Header { pub name: str, pub value: str }
+
+@derive(Eq, Show, std.Json)
+pub struct Request { pub method: Method, pub path: str, pub headers: Vec<Header> = [], pub body: str = "" }
+
+@derive(Eq, Show, std.Json)
+pub struct Response { pub status: u16, pub headers: Vec<Header> = [], pub body: str = "" }
+
+@derive(std.Json)
+priv struct ErrorBody { error: str }
+
+/// Returns the first header matching `name` (ASCII case-insensitive).
+pub fn Request.header(req: Request, name: str) -> Option<str> {
+    let want = ascii_lower(name)
+    for h in req.headers {
+        if ascii_lower(h.name) == want {
+            return .Some(h.value.clone())
+        }
+    }
+    .None
+}
+
+/// Decodes the request body as JSON.
+pub fn Request.json<T: std.Json>(req: Request) -> T fails { std.json.Bad } {
+    std.json.decode<T>(req.body)?
+}
+
+/// Builds a plain-text response.
+pub fn Response.text(status: u16, text: str) -> Response {
+    Response {
+        status,
+        headers: [Header { name: "content-type", value: "text/plain; charset=utf-8" }],
+        body: text.clone(),
+    }
+}
+
+/// Builds a JSON response by encoding `value`.
+pub fn Response.json<T: std.Json>(status: u16, value: T) -> Response {
+    Response {
+        status,
+        headers: [Header { name: "content-type", value: "application/json" }],
+        body: std.json.encode(value),
+    }
+}
+
+/// Builds a JSON error response of the form `{"error":"..."}`.
+pub fn Response.error(status: u16, message: str) -> Response {
+    Response.json(status, ErrorBody { error: message.clone() })
+}
+
+/// Matches `path` against `pattern` after stripping any `?query` suffix.
+/// Segments starting with `:` capture one non-empty path segment.
+pub fn match_path(pattern: str, path: str) -> Option<Map<str, str>> {
+    let clean = strip_query(path)
+    let want = pattern.split("/")
+    let got = clean.split("/")
+    if want.len() != got.len() { return .None }
+    let params: Map<str, str> = Map.new()
+    for i in 0..want.len() {
+        let pat = want[i].clone()
+        let seg = got[i].clone()
+        if pat.starts_with(":") && pat.len() > 1 {
+            if seg.is_empty() { return .None }
+            let key = slice_from(pat, 1)
+            params.insert(key, seg)
+        } else if pat != seg {
+            return .None
+        }
+    }
+    .Some(params)
+}
+
+priv fn strip_query(path: str) -> str {
+    let parts = path.split("?")
+    parts[0].clone()
+}
+
+priv fn slice_from(s: str, start: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() - start)
+    for i in start..s.len() {
+        out.push_byte(s.byte(i))
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}

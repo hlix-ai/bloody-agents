@@ -1,0 +1,34 @@
+namespace research_assistant
+
+test "research assistant completes offline flow across search, skills, MCP, RBAC, Studio and OTel" {
+    let script: Vec<Vec<ai.Event>> = [
+        [
+            .ToolCall { id: "call-1", name: "SearchDocs", input: r#"{"query":"durable replay"}"# },
+            .Done { stop: .ToolCalls, usage: ai.Usage { input: 18, output: 8 } },
+        ],
+        [
+            .Text { text: "Durable runs append step outputs so replays skip finished work." },
+            .Done { stop: .End, usage: ai.Usage { input: 24, output: 12 } },
+        ],
+    ]
+    provide {
+        bloody.Storage.Memory,
+        bloody.otel.OtelMemory,
+        bloody.otel.OtelTelemetry("research-assistant"),
+        bloody.Telemetry.Trace,
+        bloody.search.Vectors.Memory,
+        bloody.search.Embedder.Hash(64),
+        ai.Fake(move script),
+        bloody.agents.Guard.Private,
+        bloody.agents.Observe,
+    } {
+        let summary = run_demo()?
+        assert !summary.answer.is_empty()
+        assert summary.mcp_status == 200
+        assert summary.denied_status == 403
+        assert summary.allowed_status == 200
+        assert summary.studio_status == 200
+        assert summary.span_count > 0
+        assert summary.otlp_has_resource_spans
+    }
+}

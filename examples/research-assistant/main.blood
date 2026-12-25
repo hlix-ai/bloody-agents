@@ -1,0 +1,233 @@
+/// Offline end-to-end research assistant combining knowledge search, skills, guards, MCP, OTel, RBAC and Studio.
+namespace research_assistant
+
+/// Tool exposed to the research assistant model for querying the knowledge base.
+@derive(std.Json, ai.Toolset)
+pub enum ResearchTool {
+    /// Search indexed documentation pages by query text.
+    SearchDocs { query: str },
+}
+
+/// Summary of the end-to-end offline research assistant execution.
+@derive(Eq, Show, std.Json)
+pub struct AssistantSummary {
+    pub answer: str,
+    pub mcp_status: u16,
+    pub denied_status: u16,
+    pub allowed_status: u16,
+    pub studio_status: u16,
+    pub span_count: u64,
+    pub otlp_has_resource_spans: bool,
+}
+
+/// Runs the full offline research assistant flow across search, skills, durable runs, MCP, RBAC, Studio and OTel.
+pub fn run_demo() -> AssistantSummary
+    needs { bloody.Storage, bloody.otel.OtelRead, bloody.search.Vectors, bloody.search.Embedder, ai.Models }
+    fails { bloody.Error, ai.Error }
+{
+    let kb = bloody.search.KnowledgeBase { name: "docs" }
+    let _ = kb.add_page(
+        "durability",
+        "Durable Runs",
+        "Every step output is appended to an ordered run log so replays skip finished work.",
+    )
+    let _ = kb.add_page(
+        "guards",
+        "Safety Guards",
+        "Guard.Private redacts emails, API tokens and SSN-like numbers before model calls.",
+    )
+    bloody.search.Recall.remember(
+        "research-1",
+        "note-1",
+        "Focus answers on durable replay guarantees and safety guards.",
+    )
+
+    let question = "How does durable replay work? Contact alice@example.com for notes."
+    let recalled = bloody.search.Recall.search("research-1", question, 1)
+    let prompt = if recalled.is_empty() {
+        question.clone()
+    } else {
+        "$question\nRecall: ${recalled[0].text}"
+    }
+
+    let skills: Vec<bloody.agents.Skill> = [
+        bloody.agents.Skill {
+            name: "citations",
+            summary: "Summarize retrieved knowledge base documentation concisely.",
+            instructions: "Cite retrieved doc titles when answering research questions.",
+            keywords: ["durable", "replay", "docs"],
+        },
+        bloody.agents.Skill {
+            name: "billing",
+            summary: "Answer invoice and subscription pricing questions.",
+            instructions: "Refer billing inquiries to finance.",
+            keywords: ["invoice", "pricing"],
+        },
+    ]
+    let base_agent = bloody.agents.Agent {
+        name: "research",
+        instructions: "You are an offline research assistant.",
+    }
+    let agent = base_agent.with_skills(skills.view_of(), question, 1)
+    let model = ai.anthropic("demo-research", "offline-key")
+
+    let answer = bloody.run<str>("research-1") { r =>
+        agent.generate<ResearchTool>(r, model, prompt) { move tool =>
+            match tool {
+                .SearchDocs { query } => {
+                    let context = kb.search_context(query, 2)
+                    ai.Output { text: context }
+                },
+            }
+        }?
+    }?
+
+    let mcp_context = kb.search_context("durable replay", 2)
+    let mcp_info = bloody.mcp.ServerInfo { name: "research-docs-mcp", version: "1.0.0" }
+    let mcp_tools: Vec<bloody.mcp.ToolDef> = [
+        bloody.mcp.ToolDef {
+            name: "search_docs",
+            description: "Search indexed documentation in the research knowledge base.",
+            input_schema: r#"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#,
+        },
+    ]
+    let mcp_req = bloody.serve.Request {
+        method: .POST,
+        path: "/mcp",
+        body: r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_docs","arguments":{"query":"durable replay"}}}"#,
+    }
+    let mcp_resp = bloody.mcp.handle_http(mcp_req, mcp_info, mcp_tools.view_of()) { name, args_json =>
+        if name != "search_docs" {
+            .Err("unknown tool: $name")
+        } else {
+            let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(args_json)
+            match parsed {
+                .Ok(doc) => {
+                    match doc.get_view("query") {
+                        .Some(q) => {
+                            match q.as_str() {
+                                .Some(text) => {
+                                    if text.trim().is_empty() {
+                                        .Err("missing query text")
+                                    } else {
+                                        .Ok(bloody.mcp.ToolCallResult.text(mcp_context))
+                                    }
+                                },
+                                .None => .Err("query must be a string"),
+                            }
+                        },
+                        .None => .Err("missing query argument"),
+                    }
+                },
+                .Err(bad) => .Err("invalid arguments JSON: $bad"),
+            }
+        }
+    }
+
+    let tokens: Map<str, bloody.serve.Principal> = Map.new()
+    tokens.insert("tok-viewer", bloody.serve.Principal { id: "bob", roles: ["viewer"] })
+    tokens.insert("tok-researcher", bloody.serve.Principal { id: "alice", roles: ["researcher"] })
+
+    let policy = bloody.serve.Policy {}
+    policy.allow(.POST, "/runs/:id", ["researcher"])
+
+    let denied_status: u16 = 0
+    let allowed_status: u16 = 0
+    provide { bloody.serve.Auth.Bearer(tokens) } {
+        let denied_req = bloody.serve.Request {
+            method: .POST,
+            path: "/runs/research-1",
+            headers: [bloody.serve.Header { name: "Authorization", value: "Bearer tok-viewer" }],
+            body: question.clone(),
+        }
+        let denied_resp = bloody.serve.dispatch_policy(denied_req, policy) { _p, id, _body =>
+            .Ok("ok:$id")
+        }
+        denied_status = denied_resp.status
+
+        let allowed_req = bloody.serve.Request {
+            method: .POST,
+            path: "/runs/research-1",
+            headers: [bloody.serve.Header { name: "Authorization", value: "Bearer tok-researcher" }],
+            body: question,
+        }
+        let allowed_resp = bloody.serve.dispatch_policy(allowed_req, policy) { _p, id, _body =>
+            .Ok("ok:$id")
+        }
+        allowed_status = allowed_resp.status
+    }
+
+    let known_runs: Vec<str> = ["research-1"]
+    let studio_resp = bloody.studio.handle_studio(
+        bloody.serve.Request { method: .GET, path: "/api/runs/research-1/watch" },
+        known_runs.view_of(),
+    )
+
+    let captured = bloody.otel.OtelRead.spans()
+    let otlp = bloody.otel.encode_otlp_json("research-assistant", captured.view_of())
+
+    AssistantSummary {
+        answer,
+        mcp_status: mcp_resp.status,
+        denied_status,
+        allowed_status,
+        studio_status: studio_resp.status,
+        span_count: captured.len(),
+        otlp_has_resource_spans: otlp.contains("resourceSpans"),
+    }
+}
+
+/// Wires offline layers and prints a one-line summary of the research assistant run.
+pub fn main() needs { std.sys.Stdio } {
+    let script: Vec<Vec<ai.Event>> = [
+        [
+            .ToolCall { id: "call-1", name: "SearchDocs", input: r#"{"query":"durable replay"}"# },
+            .Done { stop: .ToolCalls, usage: ai.Usage { input: 18, output: 8 } },
+        ],
+        [
+            .Text { text: "Durable runs append step outputs so replays skip finished work." },
+            .Done { stop: .End, usage: ai.Usage { input: 24, output: 12 } },
+        ],
+    ]
+    provide {
+        bloody.Storage.Memory,
+        bloody.otel.OtelMemory,
+        bloody.otel.OtelTelemetry("research-assistant"),
+        bloody.Telemetry.Trace,
+        bloody.search.Vectors.Memory,
+        bloody.search.Embedder.Hash(64),
+        ai.Fake(move script),
+        bloody.agents.Guard.Private,
+        bloody.agents.Observe,
+    } {
+        try {
+            let summary = run_demo()?
+            say("answer=${summary.answer} mcp=${summary.mcp_status} denied=${summary.denied_status} allowed=${summary.allowed_status} studio=${summary.studio_status} spans=${summary.span_count} otlp=${summary.otlp_has_resource_spans}")
+        } catch {
+            bloody.Error.Waiting { name, ask } => std.sys.Stdio.eprintln("research-assistant waiting on $name: $ask"),
+            bloody.Error.Sleeping { name, until_ms } => std.sys.Stdio.eprintln("research-assistant sleeping on $name until $until_ms"),
+            bloody.Error.SameName { step } => std.sys.Stdio.eprintln("research-assistant duplicate step: $step"),
+            bloody.Error.Unreadable { step, why } => std.sys.Stdio.eprintln("research-assistant unreadable $step: $why"),
+            bloody.Error.TooManyMoves { graph } => std.sys.Stdio.eprintln("research-assistant too many moves in $graph"),
+            bloody.Error.TimedOut { step, elapsed_ms, limit_ms } => std.sys.Stdio.eprintln("research-assistant timeout on $step ($elapsed_ms/$limit_ms ms)"),
+            bloody.Error.Storage { error } => std.sys.Stdio.eprintln("research-assistant storage error: $error"),
+            ai.Error.Provider { message, .. } => std.sys.Stdio.eprintln("research-assistant provider error: $message"),
+            ai.Error.Setup { why } => std.sys.Stdio.eprintln("research-assistant setup error: $why"),
+            ai.Error.Network { why } => std.sys.Stdio.eprintln("research-assistant network error: $why"),
+            ai.Error.TimedOut => std.sys.Stdio.eprintln("research-assistant model timed out"),
+            ai.Error.Garbled { why } => std.sys.Stdio.eprintln("research-assistant garbled stream: $why"),
+            ai.Error.Interrupted => std.sys.Stdio.eprintln("research-assistant interrupted"),
+            ai.Error.WrongShape { why, .. } => std.sys.Stdio.eprintln("research-assistant wrong shape: $why"),
+            ai.Error.Server { why } => std.sys.Stdio.eprintln("research-assistant server error: $why"),
+            ai.Error.TooManySteps => std.sys.Stdio.eprintln("research-assistant too many steps"),
+        }
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))?
+    } catch {
+        err => std.sys.Stdio.eprintln("research-assistant output error: $err"),
+    }
+}

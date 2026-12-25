@@ -1,0 +1,30 @@
+namespace bloody
+
+test "telemetry noop accepts events and memory records and clears them" {
+    provide { Telemetry.Noop } {
+        Telemetry.emit(.RunStarted { id: "noop-1" })
+    }
+    provide { Telemetry.Memory } {
+        Telemetry.emit(.Custom { run_id: "r1", kind: "note", data: "hi" })
+        assert Telemetry.Read.events() == [.Custom { run_id: "r1", kind: "note", data: "hi" }]
+        Telemetry.Read.clear()
+        assert Telemetry.Read.events().is_empty()
+    }
+}
+
+test "telemetry trace wraps storage and records run and step events" {
+    provide { Storage.Memory, Telemetry.Memory, Telemetry.Trace } {
+        let out = run<u64>("traced") { r =>
+            let a = r.step<u64>("one") { 20 }?
+            r.step<u64>("two") { a + 2 }?
+        }?
+        assert out == 22
+        let seen = Telemetry.Read.events()
+        assert seen == [
+            .RunStarted { id: "traced" },
+            .StepSaved { run_id: "traced", step: "one", at: 0 },
+            .StepSaved { run_id: "traced", step: "two", at: 1 },
+            .RunFinished { id: "traced" },
+        ]
+    }
+}

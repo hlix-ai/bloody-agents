@@ -1,0 +1,120 @@
+/// Reusable prompt skills selected by relevance to a query.
+namespace bloody.agents
+
+/// A named instruction block attached to an agent when relevant to a query.
+@derive(Eq, Show, std.Json)
+pub struct Skill {
+    pub name: str
+    pub summary: str
+    pub instructions: str
+    pub keywords: Vec<str> = []
+}
+
+/// Returns up to `max_skills` matching skills sorted from highest to lowest relevance score.
+pub fn Skill.select(skills: [Skill], query: str, max_skills: u64) -> Vec<Skill> {
+    if skills.is_empty() || max_skills == 0 || query.trim().is_empty() { return [] }
+    let lowered_query = ascii_lower(query)
+    let matched_indices: Vec<u64> = []
+    let matched_scores: Vec<u64> = []
+    for i in 0..skills.len() {
+        let score = score_skill(skills[i], lowered_query)
+        if score > 0 {
+            matched_indices.push(i)
+            matched_scores.push(score)
+        }
+    }
+    if matched_indices.len() > 1 {
+        for i in 1..matched_indices.len() {
+            let idx = matched_indices[i]
+            let sc = matched_scores[i]
+            let j = i
+            loop {
+                if j == 0 || matched_scores[j - 1] >= sc { break }
+                matched_indices[j] = matched_indices[j - 1]
+                matched_scores[j] = matched_scores[j - 1]
+                j -= 1
+            }
+            matched_indices[j] = idx
+            matched_scores[j] = sc
+        }
+    }
+    let limit = if matched_indices.len() < max_skills { matched_indices.len() } else { max_skills }
+    let chosen: Vec<Skill> = []
+    for k in 0..limit {
+        chosen.push(skills[matched_indices[k]].clone())
+    }
+    chosen
+}
+
+/// Appends the instructions of selected skills under a `Skills:` section, or leaves `agent` unchanged.
+pub fn Agent.with_skills(agent: Agent, skills: [Skill], query: str, max_skills: u64) -> Agent {
+    let chosen = Skill.select(skills, query, max_skills)
+    if chosen.is_empty() { return agent.clone() }
+    let instructions = agent.instructions.clone()
+    instructions.push("\n\nSkills:\n")
+    for i in 0..chosen.len() {
+        if i > 0 { instructions.push("\n") }
+        instructions.push("### ${chosen[i].name}\n${chosen[i].instructions}")
+    }
+    Agent {
+        name: agent.name.clone(),
+        instructions,
+        max_steps: agent.max_steps,
+        max_tokens: agent.max_tokens,
+        effort: agent.effort,
+        web_search: agent.web_search,
+    }
+}
+
+priv fn score_skill(skill: Skill, lowered_query: str) -> u64 {
+    let total: u64 = 0
+    for kw in skill.keywords {
+        let term = ascii_lower(kw.trim())
+        if !term.is_empty() && lowered_query.contains(term) {
+            total += 3
+        }
+    }
+    let name_terms = extract_terms(ascii_lower(skill.name))
+    for term in name_terms {
+        if term.len() >= 2 && lowered_query.contains(term) {
+            total += 2
+        }
+    }
+    let summary_terms = extract_terms(ascii_lower(skill.summary))
+    for term in summary_terms {
+        if term.len() >= 3 && lowered_query.contains(term) {
+            total += 1
+        }
+    }
+    total
+}
+
+priv fn extract_terms(text: str) -> Vec<str> {
+    let terms: Vec<str> = []
+    let n = text.len()
+    let i: u64 = 0
+    loop {
+        if i >= n { break }
+        if !is_ascii_alnum(text.byte(i)) {
+            i += 1
+            continue
+        }
+        let start = i
+        loop {
+            if i >= n || !is_ascii_alnum(text.byte(i)) { break }
+            i += 1
+        }
+        let word = slice_bytes(text, start, i)
+        if !has_str(terms, word) {
+            terms.push(word)
+        }
+    }
+    terms
+}
+
+priv fn has_str(items: [str], needle: str) -> bool {
+    for item in items {
+        if item == needle { return true }
+    }
+    false
+}

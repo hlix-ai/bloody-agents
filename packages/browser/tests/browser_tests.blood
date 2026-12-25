@@ -1,0 +1,130 @@
+namespace bloody.browser
+
+priv fn sample_pages() -> Map<str, PageState> {
+    let pages: Map<str, PageState> = Map.new()
+    pages.insert("https://example.com/login", PageState {
+        url: "https://example.com/login",
+        title: "Sign In",
+        text: "Enter your credentials",
+        html: "<form><input id=\"email\"><button id=\"submit\">Go</button></form>",
+    })
+    pages.insert("https://EXAMPLE.COM/docs", PageState {
+        url: "https://EXAMPLE.COM/docs",
+        title: "Docs",
+        text: "Reference manual",
+    })
+    pages
+}
+
+priv fn assert_blocked(url: str) needs { Browser } fails { BrowserError } {
+    let blocked = try {
+        let _ = Browser.run(.Navigate { url: url.clone() })?
+        false
+    } catch {
+        BrowserError.BlockedUrl { .. } => true,
+        _ => ?,
+    }
+    assert blocked
+}
+
+test "memory browser handles all six action variants" {
+    provide { Browser.Memory(sample_pages()) } {
+        let missing_before_nav = try {
+            let _ = Browser.run(.Snapshot)?
+            false
+        } catch {
+            BrowserError.NotFound { .. } => true,
+            _ => ?,
+        }
+        assert missing_before_nav
+
+        let nav = Browser.run(.Navigate { url: "https://example.com/login" })?
+        assert nav == ActionResult { url: "https://example.com/login", output: "Sign In" }
+
+        let filled = Browser.run(.Fill { selector: "#email", value: "user@example.com" })?
+        assert filled == ActionResult { url: "https://example.com/login", output: "filled #email" }
+
+        let extracted_field = Browser.run(.ExtractText { selector: "#email" })?
+        assert extracted_field == ActionResult { url: "https://example.com/login", output: "user@example.com" }
+
+        let extracted_body = Browser.run(.ExtractText {})?
+        assert extracted_body == ActionResult { url: "https://example.com/login", output: "Enter your credentials" }
+
+        let clicked = Browser.run(.Click { selector: "#submit" })?
+        assert clicked == ActionResult { url: "https://example.com/login", output: "clicked #submit" }
+
+        let snapped = Browser.run(.Snapshot)?
+        assert snapped == ActionResult {
+            url: "https://example.com/login",
+            output: "Sign In\nEnter your credentials",
+        }
+
+        let shot = Browser.run(.Screenshot)?
+        assert shot == ActionResult {
+            url: "https://example.com/login",
+            output: "screenshot:https://example.com/login",
+        }
+
+        let nav_missing = try {
+            let _ = Browser.run(.Navigate { url: "https://example.com/missing" })?
+            false
+        } catch {
+            BrowserError.NavigationFailed { .. } => true,
+            _ => ?,
+        }
+        assert nav_missing
+
+        assert Browser.Stats.action_count() == 9
+    }
+}
+
+test "restrict allows listed HTTPS hosts and blocks SSRF or disallowed URLs" {
+    provide { Browser.Memory(sample_pages()), Browser.Restrict(["example.com"]) } {
+        let allowed = Browser.run(.Navigate { url: "https://example.com/login" })?
+        assert allowed.output == "Sign In"
+
+        let allowed_upper = Browser.run(.Navigate { url: "https://EXAMPLE.COM/docs" })?
+        assert allowed_upper.output == "Docs"
+
+        assert_blocked("http://example.com/login")?
+        assert_blocked("https://")?
+        assert_blocked("https:///path")?
+        assert_blocked("https://:443/path")?
+        assert_blocked("https://user:pass@example.com/login")?
+        assert_blocked("https://example.com@127.0.0.1/")?
+        assert_blocked("https://localhost/")?
+        assert_blocked("https://127.0.0.1/")?
+        assert_blocked("https://169.254.169.254/latest/meta-data")?
+        assert_blocked("https://10.0.0.1/")?
+        assert_blocked("https://192.168.1.1/")?
+        assert_blocked("https://::1/")?
+        assert_blocked("https://[::1]/")?
+        assert_blocked("https://[::1]:8443/")?
+        assert_blocked("https://other.example.org/")?
+
+        assert Browser.Stats.action_count() == 2
+    }
+}
+
+test "durable step replays saved action result without incrementing action count" {
+    provide { bloody.Storage.Memory, Browser.Memory(sample_pages()), Browser.Restrict(["example.com"]) } {
+        let first = bloody.run<ActionResult>("browser-replay") { r =>
+            let nav = step(r, "open", .Navigate { url: "https://example.com/login" })?
+            assert nav.output == "Sign In"
+            step(r, "read", .ExtractText { selector: "body" })?
+        }?
+        assert first == ActionResult {
+            url: "https://example.com/login",
+            output: "Enter your credentials",
+        }
+        assert Browser.Stats.action_count() == 2
+
+        let replayed = bloody.run<ActionResult>("browser-replay") { r =>
+            let nav = step(r, "open", .Navigate { url: "https://example.com/login" })?
+            assert nav.output == "Sign In"
+            step(r, "read", .ExtractText { selector: "body" })?
+        }?
+        assert replayed == first
+        assert Browser.Stats.action_count() == 2
+    }
+}

@@ -1,0 +1,84 @@
+namespace bloody.file
+
+test "files keep every rule of a storage" {
+    provide { std.sys.MemFs, Files("runs") } { bloody.testkit.storage()? }
+}
+
+test "traversal log IDs stay inside dir and do not collide" {
+    provide { std.sys.MemFs, Files("runs") } {
+        assert bloody.Storage.open("../x")? == []
+        bloody.Storage.append("../x", 0, "parent")?
+        bloody.Storage.close("../x")
+
+        assert bloody.Storage.open("a/b")? == []
+        bloody.Storage.append("a/b", 0, "slash")?
+        bloody.Storage.close("a/b")
+
+        assert bloody.Storage.open("x")? == []
+        bloody.Storage.append("x", 0, "plain")?
+        bloody.Storage.close("x")
+
+        assert bloody.Storage.open("../x")? == ["parent"]
+        bloody.Storage.close("../x")
+        assert bloody.Storage.open("a/b")? == ["slash"]
+        bloody.Storage.close("a/b")
+        assert bloody.Storage.open("x")? == ["plain"]
+        bloody.Storage.close("x")
+
+        assert !std.sys.Fs.exists("x")?
+        assert !std.sys.Fs.exists("runs/a/b")?
+        assert !std.sys.Fs.exists("runs/x")?
+    }
+}
+
+test "crash recovery resumes with saved entry intact" {
+    provide { std.sys.MemFs, Files("runs") } {
+        let died = try {
+            provide { bloody.testkit.DieAfter(1) } {
+                let _ = bloody.run<u64>("crash-run") { r =>
+                    let a = r.step<u64>("first") { 10 }?
+                    let b = r.step<u64>("second") { a + 32 }?
+                    b
+                }?
+            }
+            false
+        } catch {
+            bloody.Error.Storage { error: bloody.Storage.Error.Failed { why } } => why == "died",
+            _ => ?,
+        }
+        assert died
+        let calls: u64 = 0
+        let out = bloody.run<u64>("crash-run") { r =>
+            let a = r.step<u64>("first") {
+                calls += 1
+                999
+            }?
+            let b = r.step<u64>("second") {
+                calls += 1
+                a + 32
+            }?
+            b
+        }?
+        assert out == 42
+        assert calls == 1
+    }
+}
+
+test "unlock lets a new request reopen a stale locked log" {
+    provide { std.sys.MemFs, Files("runs") } {
+        let _ = bloody.Storage.open("stale")?
+        bloody.Storage.append("stale", 0, "saved")?
+        let locked = try {
+            let _ = bloody.Storage.open("stale")?
+            false
+        } catch {
+            bloody.Storage.Error.Busy => true,
+            _ => ?,
+        }
+        assert locked
+        unlock("runs", "stale")
+        assert bloody.Storage.open("stale")? == ["saved"]
+        bloody.Storage.close("stale")
+        unlock("runs", "stale")
+    }
+}

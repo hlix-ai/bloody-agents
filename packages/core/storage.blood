@@ -1,0 +1,47 @@
+/// Where runs are kept. Everything is a log: a list of entries that only grows.
+namespace bloody
+
+pub shareable service Storage {
+    /// Opens a log for writing and returns its entries. Fails `Busy` while another request has it open.
+    fn open(log: str) -> Vec<str> fails { Storage.Error }
+    /// Adds the entry number `at`. Fails `Conflict` if that isn't the next one.
+    fn append(log: str, at: u64, entry: str) fails { Storage.Error }
+    /// Lets the next request open the log.
+    fn close(log: str)
+}
+
+@derive(Eq, Show)
+pub enum Storage.Error { Busy, Conflict, Failed { why: str } }
+
+priv struct Logs { entries: Map<str, Vec<str>>, open: Set<str> }
+
+/// Keeps logs in memory, for tests.
+pub layer Storage.Memory: Storage {
+    let logs: std.sync.Mutex<Logs> = std.sync.Mutex.new(Logs { entries: Map.new(), open: Set.new() })
+    fn open(log: str) -> Vec<str> fails { Storage.Error } {
+        let mine: Option<Vec<str>> = logs.with { mut s =>
+            if s.open.insert(log.clone()) {
+                Option.Some(s.entries.get_cloned(log) ?? [])
+            } else {
+                Option.None
+            }
+        }
+        let .Some(entries) = mine else { fail Storage.Error.Busy }
+        entries
+    }
+    fn append(log: str, at: u64, entry: str) fails { Storage.Error } {
+        let added = logs.with { mut s =>
+            let all = s.entries.get_cloned(log) ?? []
+            let next = all.len() == at
+            if next {
+                all.push(entry.clone())
+                s.entries.insert(log.clone(), all)
+            }
+            next
+        }
+        if !added { fail Storage.Error.Conflict }
+    }
+    fn close(log: str) {
+        logs.with { mut s => { let _ = s.open.remove(log) } }
+    }
+}

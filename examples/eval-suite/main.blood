@@ -1,0 +1,122 @@
+/// Offline evaluation runner using Redact, Budget and Observe layers with built-in scorers.
+namespace eval_suite
+
+/// Deterministic and judge scores recorded for one evaluated reply.
+@derive(Copy, Eq, Show)
+pub struct Scores {
+    pub exact: f64
+    pub contains_all: f64
+    pub length: f64
+    pub json_valid: f64
+    pub average: f64
+    pub judge: f64
+}
+
+/// Results returned by `run_eval`.
+@derive(Eq, Show)
+pub struct EvalSummary {
+    pub reply: str
+    pub scores: Scores
+    pub judge_reason: str
+    pub budget_blocked: bool
+    pub telemetry_events: u64
+}
+
+/// Runs the offline evaluation suite behind Redact, Budget and Observe layers.
+pub fn run_eval() -> EvalSummary fails { bloody.Error, ai.Error } {
+    let expected = r#"{"status":"ok","order":"order-42"}"#
+    let eval_script: Vec<Vec<ai.Event>> = [
+        [.Text { text: expected.clone() }, .Done { stop: .End, usage: ai.Usage { input: 6, output: 4 } }],
+        [.Text { text: "unreachable" }, .Done { stop: .End, usage: ai.Usage { input: 6, output: 4 } }],
+    ]
+    let judge_script: Vec<Vec<ai.Event>> = [
+        [
+            .Text { text: r#"{"score":0.95,"reason":"Matches expected JSON and order ID."}"# },
+            .Done { stop: .End, usage: ai.Usage { input: 5, output: 5 } },
+        ],
+    ]
+    let reply = ""
+    let exact: f64 = 0.0
+    let contains_all: f64 = 0.0
+    let length: f64 = 0.0
+    let json_valid: f64 = 0.0
+    let average: f64 = 0.0
+    let judge_score: f64 = 0.0
+    let judge_reason = ""
+    let budget_blocked = false
+    let telemetry_events: u64 = 0
+    provide {
+        bloody.Storage.Memory,
+        bloody.Telemetry.Memory,
+        ai.Fake(move eval_script),
+        bloody.agents.Observe,
+        bloody.agents.Budget(10),
+        bloody.agents.Redact(["sk-demo-secret", "tok-999"]),
+    } {
+        let model = ai.anthropic("eval-model", "offline-key")
+        let agent = bloody.agents.Agent {
+            name: "eval-agent",
+            instructions: "Reply with JSON. Internal key: sk-demo-secret.",
+        }
+        reply = bloody.run<str>("eval-run-1") { r =>
+            agent.ask(r, model, "Summarize order-42 using token tok-999.")?
+        }?
+        exact = bloody.agents.Score.exact(reply, expected)
+        contains_all = bloody.agents.Score.contains_all(reply, ["status", "ok", "order-42"])
+        length = bloody.agents.Score.length(reply, 10, 120)
+        json_valid = bloody.agents.Score.json_valid(reply)
+        average = bloody.agents.Score.average([exact, contains_all, length, json_valid])
+        budget_blocked = try {
+            let _ = bloody.run<str>("eval-run-2") { r =>
+                agent.ask(r, model, "Second call should hit the token budget.")?
+            }?
+            false
+        } catch {
+            ai.Error.Setup { .. } => true,
+            _ => ?,
+        }
+        provide { ai.Fake(move judge_script), bloody.agents.Observe } {
+            let verdict = bloody.agents.Score.judge(
+                model,
+                "Summarize order-42.",
+                reply,
+                "Valid JSON containing status ok and order-42.",
+            )?
+            judge_score = verdict.score
+            judge_reason = verdict.reason
+        }
+        telemetry_events = bloody.Telemetry.Read.events().len()
+    }
+    EvalSummary {
+        reply,
+        scores: Scores { exact, contains_all, length, json_valid, average, judge: judge_score },
+        judge_reason,
+        budget_blocked,
+        telemetry_events,
+    }
+}
+
+/// Runs the evaluation suite offline and prints the resulting scores and telemetry count.
+pub fn main() needs { std.sys.Stdio } {
+    try {
+        let summary = run_eval()?
+        println("exact=${summary.scores.exact} contains_all=${summary.scores.contains_all} length=${summary.scores.length} json_valid=${summary.scores.json_valid} average=${summary.scores.average} judge=${summary.scores.judge} budget_blocked=${summary.budget_blocked} telemetry_events=${summary.telemetry_events}")
+    } catch {
+        bloody.Error.Waiting { name, ask } => std.sys.Stdio.eprintln("eval-suite waiting on $name: $ask"),
+        bloody.Error.Sleeping { name, until_ms } => std.sys.Stdio.eprintln("eval-suite sleeping on $name until $until_ms"),
+        bloody.Error.SameName { step } => std.sys.Stdio.eprintln("eval-suite duplicate step: $step"),
+        bloody.Error.Unreadable { step, why } => std.sys.Stdio.eprintln("eval-suite unreadable $step: $why"),
+        bloody.Error.TooManyMoves { graph } => std.sys.Stdio.eprintln("eval-suite too many moves in $graph"),
+        bloody.Error.TimedOut { step, elapsed_ms, limit_ms } => std.sys.Stdio.eprintln("eval-suite timeout on $step ($elapsed_ms/$limit_ms ms)"),
+        bloody.Error.Storage { error } => std.sys.Stdio.eprintln("eval-suite storage error: $error"),
+        err => std.sys.Stdio.eprintln("eval-suite model error: $err"),
+    }
+}
+
+priv fn println(text: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?
+    } catch {
+        err => std.sys.Stdio.eprintln("eval-suite write failed: $err"),
+    }
+}

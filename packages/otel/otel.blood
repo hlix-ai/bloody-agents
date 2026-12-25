@@ -1,0 +1,210 @@
+/// OpenTelemetry span types, exporter service, telemetry layer and OTLP JSON encoding.
+namespace bloody.otel
+
+/// A key-value string attribute attached to an OpenTelemetry span.
+@derive(Eq, Show, std.Json)
+pub struct SpanAttr {
+    pub key: str
+    pub value: str
+}
+
+/// An exported OpenTelemetry span derived from a `bloody.Event`.
+@derive(Eq, Show, std.Json)
+pub struct OtelSpan {
+    pub trace_id: str
+    pub span_id: str
+    pub name: str
+    pub status: str = "OK"
+    pub attrs: Vec<SpanAttr> = []
+}
+
+/// Receives converted OpenTelemetry spans for storage or forwarding.
+pub shareable service SpanExporter {
+    fn export(span: OtelSpan)
+}
+
+/// Reads and resets spans recorded by `OtelMemory`.
+pub shareable service OtelRead {
+    fn spans() -> Vec<OtelSpan>
+    fn clear()
+}
+
+/// Keeps exported spans in memory, for tests and local inspection.
+pub layer OtelMemory: SpanExporter, OtelRead {
+    let recorded: std.sync.Mutex<Vec<OtelSpan>> = std.sync.Mutex.new([])
+    fn export(span: OtelSpan) {
+        recorded.with { mut s => s.push(span.clone()) }
+    }
+    fn spans() -> Vec<OtelSpan> {
+        recorded.with { s => s.clone() }
+    }
+    fn clear() {
+        recorded.with { mut s => s.clear() }
+    }
+}
+
+/// Converts every `bloody.Event` into an `OtelSpan` and forwards it to `SpanExporter`.
+pub layer OtelTelemetry(service_name: str): bloody.Telemetry needs { SpanExporter } {
+    fn emit(event: bloody.Event) {
+        SpanExporter.export(span_from_event(service_name, event))
+    }
+}
+
+/// Encodes `spans` as an OTLP/HTTP JSON `ExportTraceServiceRequest` payload.
+pub fn encode_otlp_json(service_name: str, spans: [OtelSpan]) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("resourceSpans")
+    w.begin_array()
+    w.begin_object()
+    w.key("resource")
+    w.begin_object()
+    w.key("attributes")
+    w.begin_array()
+    write_attr(mut w, "service.name", service_name)
+    w.end_array()
+    w.end_object()
+    w.key("scopeSpans")
+    w.begin_array()
+    w.begin_object()
+    w.key("scope")
+    w.begin_object()
+    w.field_str("name", "bloody.otel")
+    w.end_object()
+    w.key("spans")
+    w.begin_array()
+    for span in spans {
+        write_span(mut w, span)
+    }
+    w.end_array()
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn write_span(mut w: std.json.Writer, span: OtelSpan) {
+    let code: u64 = if span.status == "ERROR" { 2u64 } else if span.status == "OK" { 1u64 } else { 0u64 }
+    w.begin_object()
+    w.field_str("traceId", span.trace_id)
+    w.field_str("spanId", span.span_id)
+    w.field_str("name", span.name)
+    w.key("status")
+    w.begin_object()
+    w.field_u64("code", code)
+    w.end_object()
+    w.key("attributes")
+    w.begin_array()
+    for attr in span.attrs {
+        write_attr(mut w, attr.key, attr.value)
+    }
+    w.end_array()
+    w.end_object()
+}
+
+priv fn write_attr(mut w: std.json.Writer, k: str, v: str) {
+    w.begin_object()
+    w.field_str("key", k)
+    w.key("value")
+    w.begin_object()
+    w.field_str("stringValue", v)
+    w.end_object()
+    w.end_object()
+}
+
+priv fn span_from_event(svc: str, event: bloody.Event) -> OtelSpan {
+    match event {
+        .RunStarted { id } => OtelSpan {
+            trace_id: trace_id_for(id),
+            span_id: span_id_for(id, "run.started"),
+            name: "run.started",
+            status: "OK",
+            attrs: [
+                SpanAttr { key: "service.name", value: svc.clone() },
+                SpanAttr { key: "run.id", value: id.clone() },
+            ],
+        },
+        .RunFinished { id } => OtelSpan {
+            trace_id: trace_id_for(id),
+            span_id: span_id_for(id, "run.finished"),
+            name: "run.finished",
+            status: "OK",
+            attrs: [
+                SpanAttr { key: "service.name", value: svc.clone() },
+                SpanAttr { key: "run.id", value: id.clone() },
+            ],
+        },
+        .RunWaiting { id, step, ask } => OtelSpan {
+            trace_id: trace_id_for(id),
+            span_id: span_id_for(id, "run.waiting:$step:$ask"),
+            name: "run.waiting",
+            status: "OK",
+            attrs: [
+                SpanAttr { key: "service.name", value: svc.clone() },
+                SpanAttr { key: "run.id", value: id.clone() },
+                SpanAttr { key: "step", value: step.clone() },
+                SpanAttr { key: "ask", value: ask.clone() },
+            ],
+        },
+        .RunFailed { id, why } => OtelSpan {
+            trace_id: trace_id_for(id),
+            span_id: span_id_for(id, "run.failed:$why"),
+            name: "run.failed",
+            status: "ERROR",
+            attrs: [
+                SpanAttr { key: "service.name", value: svc.clone() },
+                SpanAttr { key: "run.id", value: id.clone() },
+                SpanAttr { key: "error.message", value: why.clone() },
+            ],
+        },
+        .StepSaved { run_id, step, at } => OtelSpan {
+            trace_id: trace_id_for(run_id),
+            span_id: span_id_for(run_id, "step.saved:$step:$at"),
+            name: "step.saved",
+            status: "OK",
+            attrs: [
+                SpanAttr { key: "service.name", value: svc.clone() },
+                SpanAttr { key: "run.id", value: run_id.clone() },
+                SpanAttr { key: "step", value: step.clone() },
+                SpanAttr { key: "step.at", value: "$at" },
+            ],
+        },
+        .Custom { run_id, kind, data } => OtelSpan {
+            trace_id: trace_id_for(run_id),
+            span_id: span_id_for(run_id, "custom:$kind:$data"),
+            name: if kind.is_empty() { "custom" } else { kind.clone() },
+            status: "OK",
+            attrs: [
+                SpanAttr { key: "service.name", value: svc.clone() },
+                SpanAttr { key: "run.id", value: run_id.clone() },
+                SpanAttr { key: "event.kind", value: kind.clone() },
+                SpanAttr { key: "event.data", value: data.clone() },
+            ],
+        },
+    }
+}
+
+priv fn nonzero(x: u64) -> u64 {
+    if x == 0u64 { 1u64 } else { x }
+}
+
+priv fn trace_id_for(run_id: str) -> str {
+    let raw = std.bytes.of_str(run_id)
+    let hi = std.hash.xxh64(raw.view_of(), 0x517c_c1b7_2722_0a95u64)
+    let lo = nonzero(std.hash.xxh64(raw.view_of(), 0x9e37_79b9_7f4a_7c15u64))
+    match std.log.TraceId.from_u64s(hi, lo) {
+        .Some(tid) => tid.to_hex(),
+        .None => "00000000000000000000000000000001",
+    }
+}
+
+priv fn span_id_for(run_id: str, detail: str) -> str {
+    let raw = std.bytes.of_str("$run_id\n$detail")
+    let bits = nonzero(std.hash.xxh64(raw.view_of(), 0xd6e8_feb8_6659_fd93u64))
+    match std.log.SpanId.from_u64(bits) {
+        .Some(sid) => sid.to_hex(),
+        .None => "0000000000000001",
+    }
+}

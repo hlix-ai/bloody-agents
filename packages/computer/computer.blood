@@ -1,0 +1,157 @@
+/// GUI computer-use service abstraction, bounds/key guards and durable approval steps.
+namespace bloody.computer
+
+/// Mouse button used by pointer click actions.
+@derive(Copy, Eq, Show, std.Json)
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Dimensions of the target display in pixels.
+@derive(Copy, Eq, Show, std.Json)
+pub struct DisplaySize {
+    pub width: u32
+    pub height: u32
+}
+
+/// Graphical user interface action sent to a `Computer` service.
+@derive(Eq, Show, std.Json)
+pub enum GuiAction {
+    Screenshot,
+    Move { x: u32, y: u32 },
+    Click { x: u32, y: u32, button: MouseButton = .Left },
+    DoubleClick { x: u32, y: u32 },
+    Drag { from_x: u32, from_y: u32, to_x: u32, to_y: u32 },
+    TypeText { text: str },
+    KeyPress { key: str },
+    Scroll { x: u32, y: u32, delta_y: i32 },
+}
+
+/// Result returned after executing or skipping a `GuiAction`.
+@derive(Eq, Show, std.Json)
+pub struct GuiResult {
+    pub ok: bool = true
+    pub screenshot_base64: Option<str> = .None
+    pub note: str = ""
+}
+
+/// Errors produced by `Computer` implementations and guard layers.
+@derive(Eq, Show)
+pub enum ComputerError {
+    OutOfBounds { x: u32, y: u32, width: u32, height: u32 },
+    BlockedKey { key: str },
+    Failed { why: str },
+}
+
+/// Capability interface for inspecting display size and performing GUI actions.
+pub shareable service Computer {
+    /// Returns the active display dimensions in pixels.
+    fn size() -> DisplaySize
+    /// Executes `action` against the active display.
+    fn perform(action: GuiAction) -> GuiResult fails { ComputerError }
+}
+
+/// Read-only log of actions performed on a `Computer.Memory` instance.
+pub shareable service Computer.Log {
+    /// Returns all recorded actions in execution order.
+    fn actions() -> Vec<GuiAction>
+}
+
+/// In-memory `Computer` that records every performed action and returns a placeholder screenshot.
+pub layer Computer.Memory(screen: DisplaySize): Computer, Computer.Log {
+    let recorded: std.sync.Mutex<Vec<GuiAction>> = std.sync.Mutex.new([])
+    fn size() -> DisplaySize {
+        screen
+    }
+    fn perform(action: GuiAction) -> GuiResult fails { ComputerError } {
+        recorded.with { mut items => items.push(action.clone()) }
+        if action is .Screenshot {
+            GuiResult { ok: true, screenshot_base64: .Some("AAAA"), note: "" }
+        } else {
+            GuiResult {}
+        }
+    }
+    fn actions() -> Vec<GuiAction> {
+        recorded.with { items => items.clone() }
+    }
+}
+
+/// Wraps a `Computer`, rejecting out-of-bounds coordinates and blocked keys (ASCII case-insensitive).
+pub layer Computer.Bounded(blocked_keys: Vec<str>): Computer needs { Computer } {
+    fn size() -> DisplaySize {
+        Computer.size()
+    }
+    fn perform(action: GuiAction) -> GuiResult fails { ComputerError } {
+        let screen = Computer.size()
+        validate_action(action, screen, blocked_keys)?
+        Computer.perform(action)?
+    }
+}
+
+/// Executes `action` once as a durable step and returns the saved `GuiResult` on replay.
+pub fn step(r: bloody.Run, name: str, action: GuiAction) -> GuiResult needs { bloody.Storage, Computer } fails { bloody.Error, ComputerError } {
+    if r.saved<GuiResult>(name)? is .Some(saved) { return saved }
+    let result = Computer.perform(action)?
+    r.save(name, result)?
+    result
+}
+
+/// Waits for approval on `"$name/approve"`, then executes and saves `action` only when approved.
+pub fn approved_step(r: bloody.Run, name: str, prompt: str, action: GuiAction) -> GuiResult needs { bloody.Storage, Computer } fails { bloody.Error, ComputerError } {
+    let approved = r.wait_for<bool>("$name/approve", prompt)?
+    if !approved {
+        return GuiResult { ok: false, note: "refused" }
+    }
+    step(r, name, action)?
+}
+
+priv fn validate_action(action: GuiAction, screen: DisplaySize, blocked_keys: [str]) fails { ComputerError } {
+    match action {
+        .Screenshot => {},
+        .TypeText { .. } => {},
+        .Move { x, y } => check_point(x, y, screen)?,
+        .Click { x, y, .. } => check_point(x, y, screen)?,
+        .DoubleClick { x, y } => check_point(x, y, screen)?,
+        .Scroll { x, y, .. } => check_point(x, y, screen)?,
+        .Drag { from_x, from_y, to_x, to_y } => {
+            check_point(from_x, from_y, screen)?
+            check_point(to_x, to_y, screen)?
+        },
+        .KeyPress { key } => {
+            if is_blocked_key(key, blocked_keys) {
+                fail ComputerError.BlockedKey { key: key.clone() }
+            }
+        },
+    }
+}
+
+priv fn check_point(x: u32, y: u32, screen: DisplaySize) fails { ComputerError } {
+    if x >= screen.width || y >= screen.height {
+        fail ComputerError.OutOfBounds { x, y, width: screen.width, height: screen.height }
+    }
+}
+
+priv fn is_blocked_key(key: str, blocked_keys: [str]) -> bool {
+    let lower_key = ascii_lower(key)
+    for blocked in blocked_keys {
+        if !blocked.is_empty() && lower_key == ascii_lower(blocked) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}

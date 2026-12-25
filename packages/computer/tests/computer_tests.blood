@@ -1,0 +1,160 @@
+namespace bloody.computer
+
+priv fn expect_out_of_bounds(action: GuiAction, want_x: u32, want_y: u32, screen: DisplaySize) needs { Computer } fails { ComputerError } {
+    let rejected = try {
+        let _ = Computer.perform(action)?
+        false
+    } catch {
+        ComputerError.OutOfBounds { x, y, width, height } => {
+            x == want_x && y == want_y && width == screen.width && height == screen.height
+        },
+        _ => ?,
+    }
+    assert rejected
+}
+
+priv fn expect_blocked_key(key: str) needs { Computer } fails { ComputerError } {
+    let rejected = try {
+        let _ = Computer.perform(GuiAction.KeyPress { key: key.clone() })?
+        false
+    } catch {
+        ComputerError.BlockedKey { key: got } => got == key,
+        _ => ?,
+    }
+    assert rejected
+}
+
+test "memory computer records actions and returns screenshot placeholder" {
+    let screen = DisplaySize { width: 1280, height: 720 }
+    provide { Computer.Memory(screen) } {
+        assert Computer.size() == screen
+
+        let shot = Computer.perform(GuiAction.Screenshot)?
+        assert shot.ok
+        let has_shot = match shot.screenshot_base64 {
+            .Some(data) => !data.is_empty(),
+            .None => false,
+        }
+        assert has_shot
+
+        let click = Computer.perform(GuiAction.Click { x: 100, y: 200 })?
+        assert click == GuiResult {}
+
+        let typed = Computer.perform(GuiAction.TypeText { text: "hello" })?
+        assert typed == GuiResult {}
+
+        let log = Computer.Log.actions()
+        assert log.len() == 3
+        assert log[0] == GuiAction.Screenshot
+        assert log[1] == GuiAction.Click { x: 100, y: 200, button: .Left }
+        assert log[2] == GuiAction.TypeText { text: "hello" }
+    }
+}
+
+test "bounded computer allows valid input and rejects out-of-bounds or blocked keys" {
+    let screen = DisplaySize { width: 100, height: 80 }
+    provide { Computer.Memory(screen), Computer.Bounded(["Ctrl+Alt+Delete", "meta+q"]) } {
+        assert Computer.size() == screen
+
+        assert Computer.perform(GuiAction.Move { x: 0, y: 0 })?.ok
+        assert Computer.perform(GuiAction.Click { x: 99, y: 79, button: .Right })?.ok
+        assert Computer.perform(GuiAction.DoubleClick { x: 50, y: 40 })?.ok
+        assert Computer.perform(GuiAction.Drag { from_x: 10, from_y: 10, to_x: 99, to_y: 79 })?.ok
+        assert Computer.perform(GuiAction.Scroll { x: 25, y: 30, delta_y: -120 })?.ok
+        assert Computer.perform(GuiAction.KeyPress { key: "Enter" })?.ok
+        assert Computer.perform(GuiAction.TypeText { text: "ok" })?.ok
+        assert Computer.perform(GuiAction.Screenshot)?.screenshot_base64 is .Some(_)
+
+        expect_out_of_bounds(GuiAction.Click { x: 100, y: 10 }, 100, 10, screen)?
+        expect_out_of_bounds(GuiAction.Click { x: 10, y: 80 }, 10, 80, screen)?
+        expect_out_of_bounds(GuiAction.Drag { from_x: 100, from_y: 5, to_x: 20, to_y: 20 }, 100, 5, screen)?
+        expect_out_of_bounds(GuiAction.Drag { from_x: 5, from_y: 5, to_x: 20, to_y: 80 }, 20, 80, screen)?
+
+        expect_blocked_key("ctrl+alt+delete")?
+        expect_blocked_key("META+Q")?
+
+        assert Computer.Log.actions().len() == 8
+    }
+}
+
+test "durable step replays saved result without repeating action" {
+    let screen = DisplaySize { width: 800, height: 600 }
+    provide { bloody.Storage.Memory, Computer.Memory(screen) } {
+        let first = bloody.run<GuiResult>("step-run") { r =>
+            step(r, "capture", GuiAction.Screenshot)?
+        }?
+        assert first.ok
+        let has_shot = match first.screenshot_base64 {
+            .Some(data) => !data.is_empty(),
+            .None => false,
+        }
+        assert has_shot
+        assert Computer.Log.actions().len() == 1
+
+        let second = bloody.run<GuiResult>("step-run") { r =>
+            step(r, "capture", GuiAction.Screenshot)?
+        }?
+        assert second == first
+        assert Computer.Log.actions().len() == 1
+    }
+}
+
+test "approved step waits for approval and executes once when approved" {
+    let screen = DisplaySize { width: 800, height: 600 }
+    provide { bloody.Storage.Memory, Computer.Memory(screen) } {
+        let waiting = try {
+            let _ = bloody.run<GuiResult>("approve-run") { r =>
+                approved_step(r, "confirm", "Click confirm?", GuiAction.Click { x: 10, y: 20 })?
+            }?
+            ""
+        } catch {
+            bloody.Error.Waiting { name, ask } => "$name:$ask",
+            _ => ?,
+        }
+        assert waiting == "confirm/approve:Click confirm?"
+        assert Computer.Log.actions().is_empty()
+
+        assert bloody.answer("approve-run", "confirm/approve", true)?
+        let ran = bloody.run<GuiResult>("approve-run") { r =>
+            approved_step(r, "confirm", "Click confirm?", GuiAction.Click { x: 10, y: 20 })?
+        }?
+        assert ran == GuiResult {}
+        assert Computer.Log.actions() == [GuiAction.Click { x: 10, y: 20, button: .Left }]
+
+        let replayed = bloody.run<GuiResult>("approve-run") { r =>
+            approved_step(r, "confirm", "Click confirm?", GuiAction.Click { x: 10, y: 20 })?
+        }?
+        assert replayed == ran
+        assert Computer.Log.actions().len() == 1
+    }
+}
+
+test "approved step skips action when refused" {
+    let screen = DisplaySize { width: 800, height: 600 }
+    provide { bloody.Storage.Memory, Computer.Memory(screen) } {
+        let waiting = try {
+            let _ = bloody.run<GuiResult>("refuse-run") { r =>
+                approved_step(r, "close", "Close window?", GuiAction.KeyPress { key: "Meta+Q" })?
+            }?
+            ""
+        } catch {
+            bloody.Error.Waiting { name, ask } => "$name:$ask",
+            _ => ?,
+        }
+        assert waiting == "close/approve:Close window?"
+        assert Computer.Log.actions().is_empty()
+
+        assert bloody.answer("refuse-run", "close/approve", false)?
+        let refused = bloody.run<GuiResult>("refuse-run") { r =>
+            approved_step(r, "close", "Close window?", GuiAction.KeyPress { key: "Meta+Q" })?
+        }?
+        assert refused == GuiResult { ok: false, note: "refused" }
+        assert Computer.Log.actions().is_empty()
+
+        let replayed = bloody.run<GuiResult>("refuse-run") { r =>
+            approved_step(r, "close", "Close window?", GuiAction.KeyPress { key: "Meta+Q" })?
+        }?
+        assert replayed == GuiResult { ok: false, note: "refused" }
+        assert Computer.Log.actions().is_empty()
+    }
+}

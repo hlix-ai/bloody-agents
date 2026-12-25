@@ -1,0 +1,327 @@
+namespace bloody
+
+priv fn bp_sample_branch_spec() -> WorkflowSpec {
+    WorkflowSpec {
+        name: "triage",
+        steps: [
+            StepSpec.Task { name: "classify", action: "score", input: "ticket-1" },
+            StepSpec.Branch {
+                name: "route",
+                condition_step: "classify",
+                equals: "high",
+                then_steps: [
+                    StepSpec.Task { name: "escalate", action: "page", input: "oncall" },
+                ],
+                else_steps: [
+                    StepSpec.Task { name: "queue", action: "enqueue", input: "standard" },
+                ],
+            },
+        ],
+    }
+}
+
+test "blueprint round-trips through JSON and applies defaults for omitted fields" {
+    let original = WorkflowSpec {
+        name: "onboarding",
+        steps: [
+            StepSpec.Task { name: "create", action: "create_account", input: "alice" },
+            StepSpec.Wait { name: "confirm", ask: "Approve alice?" },
+            StepSpec.Sleep { name: "cooldown", until_ms: 5_000u64 },
+            StepSpec.Branch {
+                name: "check",
+                condition_step: "confirm",
+                equals: "yes",
+                then_steps: [
+                    StepSpec.Task { name: "welcome", action: "send_email" },
+                ],
+                else_steps: [
+                    StepSpec.Task { name: "cleanup", action: "delete_account", input: "alice" },
+                ],
+            },
+        ],
+    }
+    let encoded = std.json.encode(original)
+    let decoded = WorkflowSpec.from_json(encoded)?
+    assert decoded == original
+
+    let minimal_json = r#"{"name":"minimal","steps":[{"Task":{"name":"ping","action":"noop"}},{"Branch":{"name":"maybe","condition_step":"ping","equals":"ok","then_steps":[{"Task":{"name":"done","action":"finish"}}]}}]}"#
+    let minimal = WorkflowSpec.from_json(minimal_json)?
+    assert minimal == WorkflowSpec {
+        name: "minimal",
+        steps: [
+            StepSpec.Task { name: "ping", action: "noop", input: "" },
+            StepSpec.Branch {
+                name: "maybe",
+                condition_step: "ping",
+                equals: "ok",
+                then_steps: [
+                    StepSpec.Task { name: "done", action: "finish", input: "" },
+                ],
+                else_steps: [],
+            },
+        ],
+    }
+}
+
+test "blueprint rejects invalid JSON, empty workflows, empty names, and duplicate step names" {
+    let bad_json = try {
+        let _ = WorkflowSpec.from_json("{not valid json")?
+        false
+    } catch {
+        BlueprintError.InvalidJson { .. } => true,
+        _ => ?,
+    }
+    assert bad_json
+
+    let empty_steps = WorkflowSpec { name: "empty", steps: [] }
+    let got_empty = try {
+        empty_steps.validate()?
+        false
+    } catch {
+        BlueprintError.EmptyWorkflow => true,
+        _ => ?,
+    }
+    assert got_empty
+
+    let empty_wf_name = WorkflowSpec {
+        name: "",
+        steps: [StepSpec.Task { name: "a", action: "noop" }],
+    }
+    let got_empty_wf_name = try {
+        empty_wf_name.validate()?
+        false
+    } catch {
+        BlueprintError.EmptyName => true,
+        _ => ?,
+    }
+    assert got_empty_wf_name
+
+    let empty_nested_name = WorkflowSpec {
+        name: "nested-empty",
+        steps: [
+            StepSpec.Branch {
+                name: "branch",
+                condition_step: "x",
+                equals: "y",
+                then_steps: [StepSpec.Wait { name: "", ask: "Who?" }],
+            },
+        ],
+    }
+    let got_empty_step_name = try {
+        empty_nested_name.validate()?
+        false
+    } catch {
+        BlueprintError.EmptyName => true,
+        _ => ?,
+    }
+    assert got_empty_step_name
+
+    let dup_across_branches = WorkflowSpec {
+        name: "dup-branches",
+        steps: [
+            StepSpec.Branch {
+                name: "branch",
+                condition_step: "x",
+                equals: "y",
+                then_steps: [StepSpec.Task { name: "shared", action: "a" }],
+                else_steps: [StepSpec.Task { name: "shared", action: "b" }],
+            },
+        ],
+    }
+    let got_dup_branches = try {
+        dup_across_branches.validate()?
+        ""
+    } catch {
+        BlueprintError.DuplicateStep { name } => name,
+        _ => ?,
+    }
+    assert got_dup_branches == "shared"
+
+    let dup_branch_self = WorkflowSpec {
+        name: "dup-self",
+        steps: [
+            StepSpec.Branch {
+                name: "check",
+                condition_step: "x",
+                equals: "y",
+                then_steps: [StepSpec.Task { name: "check", action: "a" }],
+            },
+        ],
+    }
+    let got_dup_self = try {
+        dup_branch_self.validate()?
+        ""
+    } catch {
+        BlueprintError.DuplicateStep { name } => name,
+        _ => ?,
+    }
+    assert got_dup_self == "check"
+
+    let dup_top_and_nested = WorkflowSpec {
+        name: "dup-top",
+        steps: [
+            StepSpec.Task { name: "prep", action: "init" },
+            StepSpec.Branch {
+                name: "branch",
+                condition_step: "prep",
+                equals: "ok",
+                then_steps: [StepSpec.Sleep { name: "prep", until_ms: 100u64 }],
+            },
+        ],
+    }
+    let got_dup_top = try {
+        dup_top_and_nested.validate()?
+        ""
+    } catch {
+        BlueprintError.DuplicateStep { name } => name,
+        _ => ?,
+    }
+    assert got_dup_top == "prep"
+}
+
+test "blueprint executes task, wait, sleep, and replays without re-running completed tasks" {
+    provide { Storage.Memory } {
+        let spec = WorkflowSpec {
+            name: "lifecycle",
+            steps: [
+                StepSpec.Task { name: "prepare", action: "prep", input: "doc-1" },
+                StepSpec.Wait { name: "approve", ask: "Ship doc-1?" },
+                StepSpec.Sleep { name: "delay", until_ms: 2_000u64 },
+                StepSpec.Task { name: "publish", action: "ship", input: "doc-1" },
+            ],
+        }
+        let prep_calls: u64 = 0
+        let ship_calls: u64 = 0
+
+        let waiting = try {
+            let _ = run<Map<str, str>>("bp-life") { r =>
+                spec.execute(r, 100u64) { _step_name, action, input =>
+                    if action == "prep" {
+                        prep_calls += 1
+                        .Ok("prepared:$input")
+                    } else {
+                        ship_calls += 1
+                        .Ok("shipped:$input")
+                    }
+                }?
+            }?
+            ""
+        } catch {
+            Error.Waiting { name, ask } => "$name:$ask",
+            _ => ?,
+        }
+        assert waiting == "approve:Ship doc-1?"
+        assert prep_calls == 1u64
+        assert ship_calls == 0u64
+
+        assert answer("bp-life", "approve", "yes")?
+
+        let sleeping = try {
+            let _ = run<Map<str, str>>("bp-life") { r =>
+                spec.execute(r, 1_500u64) { _step_name, action, input =>
+                    if action == "prep" {
+                        prep_calls += 1
+                        .Ok("prepared:$input")
+                    } else {
+                        ship_calls += 1
+                        .Ok("shipped:$input")
+                    }
+                }?
+            }?
+            ""
+        } catch {
+            Error.Sleeping { name, until_ms } => "$name:$until_ms",
+            _ => ?,
+        }
+        assert sleeping == "delay:2000"
+        assert prep_calls == 1u64
+        assert ship_calls == 0u64
+
+        let finished = run<Map<str, str>>("bp-life") { r =>
+            spec.execute(r, 2_000u64) { _step_name, action, input =>
+                if action == "prep" {
+                    prep_calls += 1
+                    .Ok("prepared:$input")
+                } else {
+                    ship_calls += 1
+                    .Ok("shipped:$input")
+                }
+            }?
+        }?
+        assert finished.get_cloned("prepare") == .Some("prepared:doc-1")
+        assert finished.get_cloned("approve") == .Some("yes")
+        assert finished.get_cloned("delay") == .Some("awake")
+        assert finished.get_cloned("publish") == .Some("shipped:doc-1")
+        assert prep_calls == 1u64
+        assert ship_calls == 1u64
+
+        let replayed = run<Map<str, str>>("bp-life") { r =>
+            spec.execute(r, 0u64) { _step_name, action, input =>
+                if action == "prep" {
+                    prep_calls += 1
+                    .Ok("mutated:$input")
+                } else {
+                    ship_calls += 1
+                    .Ok("mutated:$input")
+                }
+            }?
+        }?
+        assert replayed.get_cloned("prepare") == .Some("prepared:doc-1")
+        assert replayed.get_cloned("approve") == .Some("yes")
+        assert replayed.get_cloned("delay") == .Some("awake")
+        assert replayed.get_cloned("publish") == .Some("shipped:doc-1")
+        assert prep_calls == 1u64
+        assert ship_calls == 1u64
+    }
+}
+
+test "blueprint follows branch true and false paths based on condition_step output" {
+    provide { Storage.Memory } {
+        let spec = bp_sample_branch_spec()
+
+        let high_calls: Vec<str> = []
+        let high_out = run<Map<str, str>>("bp-high") { r =>
+            spec.execute(r, 0u64) { step_name, _action, _input =>
+                high_calls.push(step_name.clone())
+                if step_name == "classify" { .Ok("high") } else { .Ok("done:$step_name") }
+            }?
+        }?
+        assert high_calls == ["classify", "escalate"]
+        assert high_out.get_cloned("escalate") == .Some("done:escalate")
+        assert high_out.get_cloned("queue").is_none()
+
+        let low_calls: Vec<str> = []
+        let low_out = run<Map<str, str>>("bp-low") { r =>
+            spec.execute(r, 0u64) { step_name, _action, _input =>
+                low_calls.push(step_name.clone())
+                if step_name == "classify" { .Ok("low") } else { .Ok("done:$step_name") }
+            }?
+        }?
+        assert low_calls == ["classify", "queue"]
+        assert low_out.get_cloned("queue") == .Some("done:queue")
+        assert low_out.get_cloned("escalate").is_none()
+    }
+}
+
+test "blueprint surfaces task callback errors as BlueprintError.TaskFailed" {
+    provide { Storage.Memory } {
+        let spec = WorkflowSpec {
+            name: "failing",
+            steps: [
+                StepSpec.Task { name: "charge", action: "pay", input: "order-7" },
+            ],
+        }
+        let failure = try {
+            let _ = run<Map<str, str>>("bp-fail") { r =>
+                spec.execute(r, 0u64) { _step_name, _action, _input =>
+                    .Err("gateway timeout")
+                }?
+            }?
+            ""
+        } catch {
+            BlueprintError.TaskFailed { step, why } => "$step:$why",
+            _ => ?,
+        }
+        assert failure == "charge:gateway timeout"
+    }
+}

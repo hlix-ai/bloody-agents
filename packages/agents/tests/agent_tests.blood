@@ -1,0 +1,251 @@
+namespace bloody.agents
+
+@derive(Copy, std.Json, ai.Toolset)
+priv enum AgentTool {
+    /// Look up an order.
+    Order { id: u64 },
+    /// Pay money back.
+    Refund { id: u64, cents: u64 },
+}
+
+@derive(Eq, Show, std.Json, ai.Schema)
+priv struct WeatherReport {
+    city: str
+    temp_c: i64
+}
+
+@derive(Copy, Eq, Show, std.Json, ai.Schema)
+priv enum Sentiment {
+    Positive,
+    Neutral,
+    Negative,
+}
+
+test "an agent waits for a yes, then goes on without asking the model or a tool twice" {
+    let script: Vec<Vec<ai.Event>> = [
+        [
+            .ToolCall { id: "a", name: "Order", input: r#"{"id":7}"# },
+            .ToolCall { id: "b", name: "Refund", input: r#"{"id":7,"cents":500}"# },
+            .Done { stop: .ToolCalls, usage: ai.Usage { input: 10, output: 5 } },
+        ],
+        [.Text { text: "Refunded." }, .Done { stop: .End, usage: ai.Usage { input: 12, output: 4 } }],
+    ]
+    let looked: u64 = 0
+    let paid: u64 = 0
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let support = Agent { name: "support", instructions: "You help customers." }
+        let ends: Vec<str> = []
+        for request in 0..3 {
+            if request == 1 {
+                assert bloody.answer("r1", "refund-7", true)?
+                assert !bloody.answer("r1", "refund-7", false)?
+            }
+            let end = try {
+                bloody.run<str>("r1") { r =>
+                    support.generate<AgentTool>(r, ai.anthropic("m", "k"), "Refund order 7") { move tool =>
+                        match tool {
+                            .Order { id } => {
+                                looked += 1
+                                ai.Output { text: "order $id: 500 cents" }
+                            },
+                            .Refund { id, cents } => {
+                                if r.wait_for<bool>("refund-$id", "Pay back $cents cents?")? {
+                                    paid += 1
+                                    ai.Output { text: "paid" }
+                                } else {
+                                    ai.Output { text: "refused", failed: true }
+                                }
+                            },
+                        }
+                    }?
+                }?
+            } catch {
+                bloody.Error.Waiting { name, ask } => "$name: $ask",
+                _ => ?,
+            }
+            ends.push(end)
+        }
+        assert ends == ["refund-7: Pay back 500 cents?", "Refunded.", "Refunded."]
+        assert looked == 1 && paid == 1
+    }
+}
+
+test "stream emits text deltas and returns accumulated usage and step count" {
+    let script: Vec<Vec<ai.Event>> = [
+        [.ToolCall { id: "t1", name: "Order", input: r#"{"id":3}"# }, .Done { stop: .ToolCalls, usage: ai.Usage { input: 8, output: 4 } }],
+        [.Text { text: "Total " }, .Text { text: "is 300." }, .Done { stop: .End, usage: ai.Usage { input: 10, output: 6 } }],
+    ]
+    let deltas: Vec<str> = []
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let support = Agent { name: "streamer", instructions: "Be brief." }
+        let reply = bloody.run<Reply>("stream-r") { r =>
+            support.stream<AgentTool>(r, ai.anthropic("m", "k"), "Order 3?", { event =>
+                if event is .Text { text } { deltas.push(text.clone()) }
+            }) { move tool =>
+                match tool {
+                    .Order { id } => ai.Output { text: "order $id: 300" },
+                    .Refund { .. } => ai.Output { text: "unused" },
+                }
+            }?
+        }?
+        assert reply.text == "Total is 300."
+        assert reply.usage == ai.Usage { input: 18, output: 10 }
+        assert reply.steps == 2
+        assert deltas == ["Total ", "is 300."]
+        // Replaying returns the saved reply with exact accumulated usage.
+        let replayed = bloody.run<Reply>("stream-r") { r =>
+            support.stream<AgentTool>(r, ai.anthropic("m", "k"), "Order 3?", { _ => {} }) { move _ =>
+                ai.Output { text: "should not run" }
+            }?
+        }?
+        assert replayed == reply
+    }
+}
+
+test "generate_parallel runs multiple tool calls via PoolTasks and preserves order" {
+    let script: Vec<Vec<ai.Event>> = [
+        [
+            .ToolCall { id: "c1", name: "Order", input: r#"{"id":10}"# },
+            .ToolCall { id: "c2", name: "Order", input: "{}" },
+            .ToolCall { id: "c3", name: "Order", input: r#"{"id":20}"# },
+            .Done { stop: .ToolCalls, usage: ai.Usage { input: 5, output: 5 } },
+        ],
+        [.Text { text: "Checked both." }, .Done { stop: .End, usage: ai.Usage { input: 7, output: 3 } }],
+    ]
+    provide { bloody.Storage.Memory, ai.Fake(move script), std.tasks.PoolTasks } {
+        let support = Agent { name: "par", instructions: "" }
+        let reply = bloody.run<Reply>("par-r") { r =>
+            support.generate_parallel<AgentTool>(r, ai.anthropic("m", "k"), "Check orders", { _ => {} }) { tool =>
+                match tool {
+                    .Order { id } => ai.Output { text: "order-$id" },
+                    .Refund { id, cents } => ai.Output { text: "refund-$id-$cents" },
+                }
+            }?
+        }?
+        assert reply.text == "Checked both."
+        assert reply.usage == ai.Usage { input: 12, output: 8 }
+        assert reply.steps == 2
+    }
+}
+
+test "generate_object decodes and caches structs and enum classifiers" {
+    let script: Vec<Vec<ai.Event>> = [
+        [.Text { text: r#"{"city":"Athens","temp_c":24}"# }, .Done { stop: .End, usage: ai.Usage { input: 4, output: 4 } }],
+    ]
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let weather_agent = Agent { name: "weather", instructions: "Return JSON." }
+        let report = bloody.run<WeatherReport>("obj-struct") { r =>
+            weather_agent.generate_object<WeatherReport>(r, ai.anthropic("m", "k"), "Athens?")?
+        }?
+        assert report == WeatherReport { city: "Athens", temp_c: 24 }
+        // Second run returns the cached object without calling the model again.
+        let cached = bloody.run<WeatherReport>("obj-struct") { r =>
+            weather_agent.generate_object<WeatherReport>(r, ai.anthropic("m", "k"), "Athens?")?
+        }?
+        assert cached == report
+    }
+    let enum_script: Vec<Vec<ai.Event>> = [
+        [.Text { text: r#"{"answer":"Positive"}"# }, .Done { stop: .End, usage: ai.Usage { input: 3, output: 2 } }],
+    ]
+    provide { bloody.Storage.Memory, ai.Fake(move enum_script) } {
+        let classifier = Agent { name: "cls", instructions: "Classify sentiment." }
+        let mood = bloody.run<Sentiment>("obj-enum") { r =>
+            classifier.generate_object<Sentiment>(r, ai.anthropic("m", "k"), "Great service!")?
+        }?
+        assert mood == Sentiment.Positive
+    }
+}
+
+test "ask answers once without tools and caches its response" {
+    let script: Vec<Vec<ai.Event>> = [
+        [.Text { text: "Hello back." }, .Done { stop: .End, usage: ai.Usage { input: 2, output: 3 } }],
+    ]
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let greeter = Agent { name: "greet", instructions: "Say hi." }
+        let first = bloody.run<str>("ask-r") { r =>
+            greeter.ask(r, ai.anthropic("m", "k"), "Hello")?
+        }?
+        let second = bloody.run<str>("ask-r") { r =>
+            greeter.ask(r, ai.anthropic("m", "k"), "Hello")?
+        }?
+        assert first == "Hello back."
+        assert second == "Hello back."
+    }
+}
+
+test "a subagent runs inside r.child with isolated step names" {
+    let script: Vec<Vec<ai.Event>> = [
+        [.Text { text: "Draft complete." }, .Done { stop: .End, usage: ai.Usage { input: 4, output: 4 } }],
+    ]
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let writer = Agent { name: "worker", instructions: "Draft." }
+        let out = bloody.run<str>("parent-run") { r =>
+            let root_note = r.step<str>("worker/0") { "root" }?
+            let child_said = r.child<str>("sub") { sub =>
+                writer.ask(sub, ai.anthropic("m", "k"), "Write a line")?
+            }?
+            "$root_note:$child_said"
+        }?
+        assert out == "root:Draft complete."
+    }
+}
+
+test "generate_in and stream_in persist thread messages once across replays" {
+    let script: Vec<Vec<ai.Event>> = [
+        [.ToolCall { id: "x1", name: "Refund", input: r#"{"id":9,"cents":100}"# }, .Done { stop: .ToolCalls, usage: ai.Usage { input: 6, output: 4 } }],
+        [.Text { text: "Approved and done." }, .Done { stop: .End, usage: ai.Usage { input: 8, output: 4 } }],
+    ]
+    provide { bloody.Storage.Memory, ai.Fake(move script) } {
+        let support = Agent { name: "threaded", instructions: "Help." }
+        let first = try {
+            let thread = Thread.load("t-replay")?
+            bloody.run<str>("thread-run-1") { r =>
+                support.generate_in<AgentTool>(r, mut thread, ai.anthropic("m", "k"), "Refund 9") { move tool =>
+                    match tool {
+                        .Refund { id, cents } => {
+                            if r.wait_for<bool>("ok-$id", "Refund $cents?")? {
+                                ai.Output { text: "done" }
+                            } else {
+                                ai.Output { text: "no", failed: true }
+                            }
+                        },
+                        .Order { .. } => ai.Output { text: "n/a" },
+                    }
+                }?
+            }?
+        } catch {
+            bloody.Error.Waiting { name, .. } => "waiting:$name",
+            _ => ?,
+        }
+        assert first == "waiting:ok-9"
+        assert bloody.answer("thread-run-1", "ok-9", true)?
+        let thread2 = Thread.load("t-replay")?
+        let done_reply = bloody.run<Reply>("thread-run-1") { r =>
+            support.stream_in<AgentTool>(r, mut thread2, ai.anthropic("m", "k"), "Refund 9", { _ => {} }) { move tool =>
+                match tool {
+                    .Refund { id, cents } => {
+                        if r.wait_for<bool>("ok-$id", "Refund $cents?")? {
+                            ai.Output { text: "done" }
+                        } else {
+                            ai.Output { text: "no", failed: true }
+                        }
+                    },
+                    .Order { .. } => ai.Output { text: "n/a" },
+                }
+            }?
+        }?
+        assert done_reply.text == "Approved and done."
+        // Replay once more to confirm neither user nor assistant message is duplicated.
+        let thread3 = Thread.load("t-replay")?
+        let _ = bloody.run<Reply>("thread-run-1") { r =>
+            support.stream_in<AgentTool>(r, mut thread3, ai.anthropic("m", "k"), "Refund 9", { _ => {} }) { move _ =>
+                ai.Output { text: "never" }
+            }?
+        }?
+        let final_thread = Thread.load("t-replay")?
+        assert final_thread.messages == [
+            ai.Message.User { text: "Refund 9", files: [] },
+            ai.Message.Assistant { parts: [.Text { text: "Approved and done." }] },
+        ]
+    }
+}

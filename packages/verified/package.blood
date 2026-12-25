@@ -1,0 +1,5 @@
+/// The gate for code that a model wrote.
+Package {
+    name: "bloody.verified"
+    caps: [.Clock, .Env, .Fs, .Process, .Random]
+}

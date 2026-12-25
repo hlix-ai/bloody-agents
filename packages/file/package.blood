@@ -1,0 +1,7 @@
+/// Keeps runs in files. For one server, or for your own computer.
+Package {
+    name: "bloody.file"
+    caps: [.Fs]
+    deps: [Dep { name: "bloody", caps: [] }]
+    test_deps: [Dep { name: "bloody.testkit", caps: [] }]
+}

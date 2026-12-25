@@ -1,0 +1,60 @@
+/// Named knowledge base for chunked page indexing and formatted context retrieval.
+namespace bloody.search
+
+/// Configures a namespaced document knowledge base and its chunking parameters.
+@derive(Eq, Show, std.Json)
+pub struct KnowledgeBase {
+    pub name: str,
+    pub chunk_size: u64 = 400,
+    pub overlap: u64 = 60,
+}
+
+/// Splits `content` into chunks, embeds each chunk, and upserts it under `"kb/${kb.name}"`
+/// with id `"$page_id#$i"` and metadata `"title:$title"`. Returns the number of chunks added.
+pub fn KnowledgeBase.add_page(kb: KnowledgeBase, page_id: str, title: str, content: str) -> u64 needs { Vectors, Embedder } {
+    let ns = "kb/${kb.name}"
+    let chunks = split(content, kb.chunk_size, kb.overlap)
+    let i: u64 = 0
+    for chunk in chunks {
+        let vec = Embedder.embed(chunk)
+        Vectors.upsert(ns, VectorDoc {
+            id: "$page_id#$i",
+            text: chunk.clone(),
+            vector: vec,
+            metadata: "title:$title",
+        })
+        i += 1
+    }
+    i
+}
+
+/// Searches `"kb/${kb.name}"` for `question`, reranks up to `top_k` hits, and formats them
+/// as a numbered context block (`"1. [title] text\n..."`), or `""` when no hits match.
+pub fn KnowledgeBase.search_context(kb: KnowledgeBase, question: str, top_k: u64) -> str needs { Vectors, Embedder } {
+    let hits = query("kb/${kb.name}", question, top_k)
+    let ranked = rerank(question, hits, top_k)
+    if ranked.is_empty() { return "" }
+    let out = ""
+    let rank: u64 = 1
+    for hit in ranked {
+        if rank > 1 {
+            out.push("\n")
+        }
+        let label = kb_hit_label(hit.metadata)
+        if label.is_empty() {
+            out.push("$rank. ${hit.text}")
+        } else {
+            out.push("$rank. [$label] ${hit.text}")
+        }
+        rank += 1
+    }
+    out
+}
+
+priv fn kb_hit_label(metadata: str) -> str {
+    if metadata.starts_with("title:") {
+        slice_bytes(metadata, 6, metadata.len())
+    } else {
+        metadata.clone()
+    }
+}

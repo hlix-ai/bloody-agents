@@ -1,0 +1,21 @@
+/// A graph: a run that moves from node to node, and saves every move.
+namespace bloody
+
+/// Walks from `start` until `next` returns `None`, and returns the last node. Each move is a saved step.
+pub fn Run.graph<N: std.Json>(r: Run, name: str, move start: N, max_moves: u64, next: N -> Option<N> fails E) -> N needs { Storage } fails { Error, E } {
+    let at = move start
+    for i in 0..max_moves {
+        let step = "$name/$i"
+        let to: Option<N> = match r.saved<Option<N>>(step)? {
+            .Some(saved) => saved,
+            .None => {
+                let made = next(at)?
+                r.save(step, made)?
+                made
+            },
+        }
+        let .Some(node) = to else { return at }
+        at = node
+    }
+    fail Error.TooManyMoves { graph: name.clone() }
+}

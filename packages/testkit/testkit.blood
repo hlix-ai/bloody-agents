@@ -1,0 +1,62 @@
+/// Tests for plug-ins. A storage plug-in is right when `storage` passes with its layer.
+namespace bloody.testkit
+
+/// Every rule a storage has to keep.
+pub fn storage() needs { bloody.Storage, std.test.Asserts } fails { bloody.Storage.Error } {
+    assert bloody.Storage.open("a")? == []
+    assert busy("a")?
+    bloody.Storage.append("a", 0, "one\n\"☂\"")?
+    assert conflict("a", 0)? && conflict("a", 2)?
+    bloody.Storage.append("a", 1, "two")?
+    assert bloody.Storage.open("b")? == []
+    bloody.Storage.close("a")
+    assert bloody.Storage.open("a")? == ["one\n\"☂\"", "two"]
+    bloody.Storage.close("a")
+    bloody.Storage.close("b")
+    // Hostile path-like IDs must remain isolated and readable.
+    assert bloody.Storage.open("../escape/a")? == []
+    bloody.Storage.append("../escape/a", 0, "safe")?
+    bloody.Storage.close("../escape/a")
+    assert bloody.Storage.open("../escape/a")? == ["safe"]
+    bloody.Storage.close("../escape/a")
+    assert bloody.Storage.open("a")? == ["one\n\"☂\"", "two"]
+    bloody.Storage.close("a")
+}
+
+priv fn busy(log: str) -> bool needs { bloody.Storage } fails { bloody.Storage.Error } {
+    try {
+        let _ = bloody.Storage.open(log)?
+        false
+    } catch {
+        bloody.Storage.Error.Busy => true,
+        _ => ?,
+    }
+}
+
+priv fn conflict(log: str, at: u64) -> bool needs { bloody.Storage } fails { bloody.Storage.Error } {
+    try {
+        bloody.Storage.append(log, at, "x")?
+        false
+    } catch {
+        bloody.Storage.Error.Conflict => true,
+        _ => ?,
+    }
+}
+
+/// Works until `appends` entries are saved. Then every save fails, like a machine that dies.
+pub layer DieAfter(appends: u64): bloody.Storage needs { bloody.Storage } {
+    let left: std.sync.Mutex<u64> = std.sync.Mutex.new(appends)
+    fn append(log: str, at: u64, entry: str) fails { bloody.Storage.Error } {
+        let alive = left.with { mut n =>
+            if n == 0 {
+                false
+            } else {
+                n -= 1
+                true
+            }
+        }
+        if !alive { fail bloody.Storage.Error.Failed { why: "died" } }
+        bloody.Storage.append(log, at, entry)?
+    }
+    ..
+}

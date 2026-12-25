@@ -1,0 +1,94 @@
+/// Request authentication and role-based authorization for durable run routes.
+namespace bloody.serve
+
+/// An authenticated caller identity and its assigned roles.
+@derive(Eq, Show, std.Json)
+pub struct Principal { pub id: str, pub roles: Vec<str> = [] }
+
+/// Returns true if `p` includes `role`.
+pub fn Principal.has_role(p: Principal, role: str) -> bool {
+    for r in p.roles {
+        if r == role { return true }
+    }
+    false
+}
+
+/// Errors produced when authenticating or authorizing a request.
+@derive(Eq, Show)
+pub enum AuthError {
+    Missing,
+    Invalid { why: str },
+    Forbidden { why: str },
+}
+
+/// Verifies the caller of an incoming HTTP request.
+pub shareable service Auth {
+    fn verify(req: Request) -> Principal fails { AuthError }
+}
+
+/// Authenticates every request as the given `id` with no roles.
+pub layer Auth.AllowAll(id: str): Auth {
+    fn verify(_req: Request) -> Principal fails { AuthError } {
+        Principal { id: id.clone(), roles: [] }
+    }
+}
+
+/// Authenticates requests using an `Authorization: Bearer <token>` header lookup table.
+pub layer Auth.Bearer(tokens: Map<str, Principal>): Auth {
+    fn verify(req: Request) -> Principal fails { AuthError } {
+        let .Some(raw) = req.header("authorization") else {
+            fail AuthError.Missing
+        }
+        let lowered = ascii_lower(raw)
+        if !lowered.starts_with("bearer ") {
+            fail AuthError.Invalid { why: "expected Bearer token" }
+        }
+        let token = slice_from(raw, 7)
+        if token.is_empty() {
+            fail AuthError.Invalid { why: "empty bearer token" }
+        }
+        let .Some(principal) = tokens.get_cloned(token) else {
+            fail AuthError.Invalid { why: "unknown bearer token" }
+        }
+        principal
+    }
+}
+
+/// Routes `GET /health` without authentication, then verifies the caller and optional
+/// `required_role` before routing `POST /runs/:id`, `POST /runs/:id/answer` and `GET /runs/:id/watch`.
+pub fn dispatch_authed(req: Request, required_role: Option<str>, on_run: (Principal, str, str) -> Result<str, bloody.Error>) -> Response needs { bloody.Storage, Auth } {
+    if req.method == .GET {
+        if match_path("/health", req.path) is .Some(_) {
+            return Response.json(200, HealthReply { status: "ok" })
+        }
+    }
+    let principal: Principal = try {
+        Auth.verify(req)?
+    } catch {
+        AuthError.Missing => return Response.error(401, "missing authorization"),
+        AuthError.Invalid { why } => return Response.error(401, "invalid authorization: $why"),
+        AuthError.Forbidden { why } => return Response.error(403, "forbidden: $why"),
+    }
+    if required_role is .Some(role) {
+        if !principal.has_role(role) {
+            return Response.error(403, "missing required role: $role")
+        }
+    }
+    if req.method == .POST {
+        if match_path("/runs/:id", req.path) is .Some(params) {
+            let id = params.get_cloned("id") ?? ""
+            return run_response(id, on_run(principal, id, req.body))
+        }
+        if match_path("/runs/:id/answer", req.path) is .Some(params) {
+            let id = params.get_cloned("id") ?? ""
+            return handle_answer(id, req.body)
+        }
+    }
+    if req.method == .GET {
+        if match_path("/runs/:id/watch", req.path) is .Some(params) {
+            let id = params.get_cloned("id") ?? ""
+            return handle_watch(id, req)
+        }
+    }
+    Response.error(404, "not found")
+}

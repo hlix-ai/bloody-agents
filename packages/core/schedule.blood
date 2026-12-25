@@ -1,0 +1,141 @@
+/// Recurring schedules expressed as fixed intervals or 5-field UTC cron expressions.
+namespace bloody
+
+/// How often a `Schedule` fires.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Cadence {
+    EveryMs { interval_ms: u64 },
+    Cron { minute: Option<u8>, hour: Option<u8>, day_of_month: Option<u8>, month: Option<u8>, day_of_week: Option<u8> },
+}
+
+/// A named schedule that computes due times and deterministic run IDs.
+@derive(Eq, Show, std.Json)
+pub struct Schedule { pub name: str, pub cadence: Cadence }
+
+@derive(Eq, Show)
+pub enum ScheduleError {
+    /// A cron expression could not be parsed.
+    InvalidExpr { expr: str, why: str },
+}
+
+/// Builds a schedule that fires every `interval_ms` milliseconds.
+pub fn Schedule.every_ms(name: str, interval_ms: u64) -> Schedule requires interval_ms > 0u64 {
+    Schedule { name: name.clone(), cadence: Cadence.EveryMs { interval_ms } }
+}
+
+/// Parses a 5-field UTC cron expression (`minute hour day_of_month month day_of_week`).
+/// Each field accepts `*` or an exact integer within its calendar range.
+pub fn Schedule.parse_cron(name: str, expr: str) -> Schedule fails { ScheduleError } {
+    let fields = expr.split(" ")
+    if fields.len() != 5u64 {
+        fail ScheduleError.InvalidExpr {
+            expr: expr.clone(),
+            why: "expected 5 space-separated fields, got ${fields.len()}",
+        }
+    }
+    let minute = parse_cron_field(expr, fields[0].clone(), 0u8, 59u8, "minute")?
+    let hour = parse_cron_field(expr, fields[1].clone(), 0u8, 23u8, "hour")?
+    let day_of_month = parse_cron_field(expr, fields[2].clone(), 1u8, 31u8, "day_of_month")?
+    let month = parse_cron_field(expr, fields[3].clone(), 1u8, 12u8, "month")?
+    let day_of_week = parse_cron_field(expr, fields[4].clone(), 0u8, 6u8, "day_of_week")?
+    Schedule {
+        name: name.clone(),
+        cadence: Cadence.Cron { minute, hour, day_of_month, month, day_of_week },
+    }
+}
+
+/// Computes the next scheduled tick strictly after `after_ms` (Unix epoch milliseconds).
+pub fn Schedule.next_run_ms(s: Schedule, after_ms: u64) -> u64 {
+    match s.cadence {
+        .EveryMs { interval_ms } => {
+            if interval_ms == 0u64 { return after_ms }
+            ((after_ms / interval_ms) + 1u64) * interval_ms
+        },
+        .Cron { minute, hour, day_of_month, month, day_of_week } => {
+            next_cron_ms(after_ms, minute, hour, day_of_month, month, day_of_week)
+        },
+    }
+}
+
+/// True when `now_ms` has reached or passed the next tick after `last_run_ms`.
+pub fn Schedule.is_due(s: Schedule, last_run_ms: u64, now_ms: u64) -> bool {
+    now_ms >= Schedule.next_run_ms(s, last_run_ms)
+}
+
+/// Deterministic run ID for a schedule tick at `tick_ms`.
+pub fn Schedule.run_id(s: Schedule, tick_ms: u64) -> str {
+    "schedule/${s.name}/$tick_ms"
+}
+
+@derive(Copy, Eq, Show)
+priv struct CivilDate { day: u64, month: u64, weekday: u64 }
+
+priv fn parse_cron_field(expr: str, raw: str, min: u8, max: u8, label: str) -> Option<u8> fails { ScheduleError } {
+    if raw == "*" { return .None }
+    let .Some(value) = parse_u8_range(raw, min, max) else {
+        fail ScheduleError.InvalidExpr {
+            expr: expr.clone(),
+            why: "$label must be '*' or ${min}..=${max}, got '$raw'",
+        }
+    }
+    .Some(value)
+}
+
+priv fn parse_u8_range(s: str, min: u8, max: u8) -> Option<u8> {
+    if s.is_empty() { return .None }
+    let out: u8 = 0u8
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        let d = b - 48u8
+        if out > 25u8 || (out == 25u8 && d > 5u8) { return .None }
+        out = out * 10u8 + d
+    }
+    if out < min || out > max { return .None }
+    .Some(out)
+}
+
+priv fn field_matches(target: Option<u8>, value: u64) -> bool {
+    match target {
+        .None => true,
+        .Some(expected) => expected.to_u64() == value,
+    }
+}
+
+priv fn next_cron_ms(
+    after_ms: u64,
+    minute: Option<u8>,
+    hour: Option<u8>,
+    day_of_month: Option<u8>,
+    month: Option<u8>,
+    day_of_week: Option<u8>,
+) -> u64 {
+    let start_minute = after_ms / 60_000u64 + 1u64
+    for offset in 0..527_040u64 {
+        let total_minutes = start_minute + offset
+        let minute_of_day = total_minutes % 1_440u64
+        if !field_matches(minute, minute_of_day % 60u64) { continue }
+        if !field_matches(hour, minute_of_day / 60u64) { continue }
+        let total_days = total_minutes / 1_440u64
+        let date = civil_from_days(total_days)
+        if !field_matches(day_of_month, date.day) { continue }
+        if !field_matches(month, date.month) { continue }
+        if !field_matches(day_of_week, date.weekday) { continue }
+        return total_minutes * 60_000u64
+    }
+    after_ms
+}
+
+/// Converts days since 1970-01-01 UTC to calendar day (1..=31), month (1..=12), and weekday (0=Sun..=6=Sat).
+priv fn civil_from_days(days: u64) -> CivilDate {
+    let shifted = days + 719_468u64
+    let era = shifted / 146_097u64
+    let doe = shifted - era * 146_097u64
+    let yoe = (doe - doe / 1_460u64 + doe / 36_524u64 - doe / 146_096u64) / 365u64
+    let doy = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
+    let mp = (5u64 * doy + 2u64) / 153u64
+    let day = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
+    let month = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
+    let weekday = (days + 4u64) % 7u64
+    CivilDate { day, month, weekday }
+}

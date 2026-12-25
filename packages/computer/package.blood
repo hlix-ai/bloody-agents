@@ -1,0 +1,6 @@
+/// GUI computer-use service abstraction, bounds/key guards and durable approval steps.
+Package {
+    name: "bloody.computer"
+    caps: []
+    deps: [Dep { name: "bloody", caps: [] }]
+}

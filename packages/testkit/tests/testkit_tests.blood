@@ -1,0 +1,22 @@
+namespace bloody.testkit
+
+test "the memory storage keeps every rule" {
+    provide { bloody.Storage.Memory } { storage()? }
+}
+
+test "die after fails exactly after the configured append count" {
+    provide { bloody.Storage.Memory, DieAfter(2) } {
+        let _ = bloody.Storage.open("crash")?
+        bloody.Storage.append("crash", 0, "first")?
+        bloody.Storage.append("crash", 1, "second")?
+        let died = try {
+            bloody.Storage.append("crash", 2, "third")?
+            false
+        } catch {
+            bloody.Storage.Error.Failed { why } => why == "died",
+            _ => ?,
+        }
+        assert died
+        bloody.Storage.close("crash")
+    }
+}
