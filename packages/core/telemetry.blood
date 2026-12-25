@@ -1,0 +1,97 @@
+/// Events emitted by runs, storage wrappers and higher layers.
+namespace bloody
+
+@derive(Eq, Show, std.Json)
+pub enum Event {
+    RunStarted { id: str },
+    RunFinished { id: str },
+    RunWaiting { id: str, step: str, ask: str },
+    RunFailed { id: str, why: str },
+    StepSaved { run_id: str, step: str, at: u64 },
+    Custom { run_id: str, kind: str, data: str },
+}
+
+/// Receives structured events from runs and layers. Defaults to doing nothing.
+pub shareable service Telemetry default Telemetry.Noop {
+    fn emit(event: Event)
+}
+
+/// Reads and resets events captured by `Telemetry.Memory`.
+pub shareable service Telemetry.Read {
+    fn events() -> Vec<Event>
+    fn clear()
+}
+
+/// Discards every event.
+pub layer Telemetry.Noop: Telemetry {
+    fn emit(_event: Event) {}
+}
+
+/// Keeps emitted events in memory, for tests and local inspection.
+pub layer Telemetry.Memory: Telemetry, Telemetry.Read {
+    let recorded: std.sync.Mutex<Vec<Event>> = std.sync.Mutex.new([])
+    fn emit(event: Event) {
+        recorded.with { mut s => s.push(event.clone()) }
+    }
+    fn events() -> Vec<Event> {
+        recorded.with { s => s.clone() }
+    }
+    fn clear() {
+        recorded.with { mut s => s.clear() }
+    }
+}
+
+/// Writes each event as one JSON line to stdout.
+pub layer Telemetry.Console: Telemetry needs { std.sys.Stdio } {
+    fn emit(event: Event) {
+        let line = "${std.json.encode(event)}\n"
+        try {
+            std.sys.Stdio.write_out(std.bytes.of_str(line))?
+        } catch {
+            err => std.sys.Stdio.eprintln("bloody telemetry write failed: $err"),
+        }
+    }
+}
+
+/// Wraps a `Storage` layer and emits run and step events automatically.
+pub layer Telemetry.Trace: Storage needs { Storage, Telemetry } {
+    fn open(log: str) -> Vec<str> fails { Storage.Error } {
+        let entries = try {
+            Storage.open(log)?
+        } catch {
+            error => {
+                Telemetry.emit(.RunFailed { id: log.clone(), why: "$error" })
+                fail error
+            },
+        }
+        Telemetry.emit(.RunStarted { id: log.clone() })
+        entries
+    }
+    fn append(log: str, at: u64, entry: str) fails { Storage.Error } {
+        try {
+            Storage.append(log, at, entry)?
+        } catch {
+            error => {
+                Telemetry.emit(.RunFailed { id: log.clone(), why: "$error" })
+                fail error
+            },
+        }
+        let step = decode_step_name(entry)
+        Telemetry.emit(.StepSaved { run_id: log.clone(), step, at })
+    }
+    fn close(log: str) {
+        Storage.close(log)
+        Telemetry.emit(.RunFinished { id: log.clone() })
+    }
+}
+
+priv fn decode_step_name(entry: str) -> str {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(entry)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(val) = parsed else { return "" }
+    let .Some(field) = val.get_view("step") else { return "" }
+    field.as_str() ?? ""
+}

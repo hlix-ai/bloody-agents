@@ -1,0 +1,206 @@
+namespace bloody
+
+@derive(Copy, Eq, Show)
+priv enum SampleErr { Flaky, Permanent }
+
+test "a finished step is not done again, and the same name twice is refused" {
+    provide { Storage.Memory } {
+        let did: u64 = 0
+        for _ in 0..3 {
+            let end = run<u64>("r") { r =>
+                let a = r.step<u64>("a") {
+                    did += 1
+                    20
+                }?
+                let b = r.step<u64>("b") {
+                    did += 1
+                    a + 2
+                }?
+                b
+            }?
+            assert end == 22
+        }
+        assert did == 2
+        let same = try {
+            let _ = run<u64>("s") { r => r.step<u64>("a") { 1 }? + r.step<u64>("a") { 2 }? }?
+            false
+        } catch {
+            Error.SameName { .. } => true,
+            _ => ?,
+        }
+        assert same
+    }
+}
+
+test "of eight requests at once, one does the work" {
+    provide { Storage.Memory, std.tasks.PoolTasks } {
+        let did = std.sync.Atomic.new(0u64)
+        let busy = std.sync.Atomic.new(0u64)
+        let requests: Vec<u64> = [1, 2, 3, 4, 5, 6, 7, 8]
+        std.tasks.par_for(requests) { _ => drive(did, busy) }
+        assert did.load(.SeqCst) == 1
+        assert busy.load(.SeqCst) > 0
+    }
+}
+
+/// The work waits until another one was turned away, so they really overlap.
+priv fn drive(did: std.sync.Atomic<u64>, busy: std.sync.Atomic<u64>) needs { Storage } {
+    let outcome: Result<u64, Error> = try {
+        run<u64>("one") { r =>
+            r.step<u64>("pay") {
+                loop { if busy.load(.SeqCst) > 0 { break } }
+                did.fetch_add(1, .SeqCst)
+            }?
+        }?
+    }
+    match outcome {
+        .Ok(_) => {},
+        .Err(Error.Storage { error: Storage.Error.Busy }) => { let _ = busy.fetch_add(1, .SeqCst) },
+        .Err(other) => { let _ = dbg("$other") },
+    }
+}
+
+test "wait_for stops the run and answer resumes it once" {
+    provide { Storage.Memory } {
+        let first = try {
+            let _ = run<bool>("w1") { r => r.wait_for<bool>("ok", "Proceed?")? }?
+            ""
+        } catch {
+            Error.Waiting { name, ask } => "$name:$ask",
+            _ => ?,
+        }
+        assert first == "ok:Proceed?"
+        assert answer("w1", "ok", true)?
+        assert !answer("w1", "ok", false)?
+        assert run<bool>("w1") { r => r.wait_for<bool>("ok", "Proceed?")? }?
+    }
+}
+
+test "child scopes step names and idempotency keys without collisions" {
+    provide { Storage.Memory } {
+        let pair = run<(str, str)>("parent") { r =>
+            let outer = r.step<u64>("x") { 1 }?
+            let inner = r.child<u64>("sub") { sub =>
+                let nested = sub.child<u64>("deep") { d =>
+                    d.step<u64>("x") { 3 }?
+                }?
+                let mid = sub.step<u64>("x") { 2 }?
+                mid + nested
+            }?
+            assert outer + inner == 6
+            let outer_key = r.key("pay")
+            let inner_key = r.child<str>("sub") { sub => sub.key("pay") }?
+            (outer_key, inner_key)
+        }?
+        assert pair == ("parent/pay", "parent/sub/pay")
+    }
+}
+
+test "each saves every item step separately" {
+    provide { Storage.Memory } {
+        let calls: u64 = 0
+        let items: Vec<u64> = [10, 20, 30]
+        let first = run<Vec<u64>>("each-r") { r =>
+            r.each<u64, u64>("double", items) { n, i =>
+                calls += 1
+                n * 2 + i
+            }?
+        }?
+        let second = run<Vec<u64>>("each-r") { r =>
+            r.each<u64, u64>("double", items) { n, i =>
+                calls += 1
+                n * 2 + i
+            }?
+        }?
+        assert first == [20, 41, 62]
+        assert second == [20, 41, 62]
+        assert calls == 3
+    }
+}
+
+test "all runs missing indexed steps in parallel and caches them" {
+    provide { Storage.Memory, std.tasks.PoolTasks } {
+        let first = run<Vec<u64>>("all-r") { r =>
+            r.all<u64>("sq", 4) { i => i * i }?
+        }?
+        assert first == [0, 1, 4, 9]
+        let second = run<Vec<u64>>("all-r") { r =>
+            r.all<u64>("sq", 4) { _ => 999 }?
+        }?
+        assert second == [0, 1, 4, 9]
+    }
+}
+
+test "retry repeats failing work until success and step_with enforces timeout" {
+    provide { Storage.Memory, std.sys.Clock.Test } {
+        let tries: u64 = 0
+        let val = run<Result<u64, SampleErr>>("retry-r") { r =>
+            r.retry<u64, SampleErr>("flaky", 3) {
+                tries += 1
+                if tries < 3 { .Err(SampleErr.Flaky) } else { .Ok(42) }
+            }?
+        }?
+        assert val == .Ok(42)
+        assert tries == 3
+        let cached = run<Result<u64, SampleErr>>("retry-r") { r =>
+            r.retry<u64, SampleErr>("flaky", 3) {
+                tries += 1
+                .Ok(999)
+            }?
+        }?
+        assert cached == .Ok(42)
+        assert tries == 3
+        let gave_up = run<Result<u64, SampleErr>>("retry-fail") { r =>
+            r.retry<u64, SampleErr>("bad", 2) {
+                .Err(SampleErr.Permanent)
+            }?
+        }?
+        assert gave_up == .Err(SampleErr.Permanent)
+        std.sys.Clock.Test.reset()
+        let timed_out = try {
+            let _ = run<Result<u64, SampleErr>>("timeout-r") { r =>
+                r.step_with<u64, SampleErr>("slow", StepOptions { tries: 1, timeout_ms: 50 }) {
+                    std.sys.Clock.Test.advance(std.time.millis(120))
+                    .Ok(1)
+                }?
+            }?
+            false
+        } catch {
+            Error.TimedOut { step, limit_ms, .. } => step == "slow" && limit_ms == 50,
+            _ => ?,
+        }
+        assert timed_out
+    }
+}
+
+test "fork copies entries before a step into a new run" {
+    provide { Storage.Memory } {
+        let _ = run<u64>("orig") { r =>
+            let a = r.step<u64>("a") { 10 }?
+            let b = r.step<u64>("b") { a + 5 }?
+            r.step<u64>("c") { b + 1 }?
+        }?
+        let copied = fork("orig", "branch", "b")?
+        assert copied == 1
+        let out = run<u64>("branch") { r =>
+            let a = r.step<u64>("a") { 999 }?
+            let b = r.step<u64>("b") { a + 20 }?
+            b
+        }?
+        assert out == 30
+    }
+}
+
+test "send delivers durable signals that receive reads once" {
+    provide { Storage.Memory } {
+        let before = run<Option<str>>("sig-r") { r => r.receive<str>("inbox", 0)? }?
+        assert before.is_none()
+        assert send("sig-r", "inbox", 0, "hello")?
+        assert !send("sig-r", "inbox", 0, "ignored")?
+        let after = run<Option<str>>("sig-r-2") { r => r.receive<str>("inbox", 0)? }?
+        assert after.is_none()
+        assert send("sig-r-2", "inbox", 0, "world")?
+        let got = run<Option<str>>("sig-r-2") { r => r.receive<str>("inbox", 0)? }?
+        assert got == .Some("world")
+    }
+}

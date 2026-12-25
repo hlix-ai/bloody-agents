@@ -1,0 +1,39 @@
+namespace bloody
+
+@derive(Copy, Eq, Show, std.Json)
+priv struct OldOrder { cents: u64 }
+
+@derive(Eq, Show, std.Json)
+priv enum OldReceipt { Paid { cents: u64, key: str }, Refused }
+
+// Exact lines from packages/core/old_runs/v1_refund.jsonl.
+priv const V1_ENTRY_0: str = r#"{"v":1,"step":"load","out":"{\"cents\":4200}"}"#
+priv const V1_ENTRY_1: str = r#"{"v":1,"step":"approve","out":"true"}"#
+priv const V1_ENTRY_2: str = r#"{"v":1,"step":"pay","out":"{\"Paid\":{\"cents\":4200,\"key\":\"refund-42/pay\"}}"}"#
+
+test "frozen v1 log fixture still opens and replays without redoing work" {
+    provide { Storage.Memory } {
+        let _ = Storage.open("refund-42")?
+        Storage.append("refund-42", 0, V1_ENTRY_0)?
+        Storage.append("refund-42", 1, V1_ENTRY_1)?
+        Storage.append("refund-42", 2, V1_ENTRY_2)?
+        Storage.close("refund-42")
+        let did: u64 = 0
+        let receipt = run<OldReceipt>("refund-42") { r =>
+            let order = r.step<OldOrder>("load") {
+                did += 1
+                OldOrder { cents: 0 }
+            }?
+            if r.wait_for<bool>("approve", "Pay?")? {
+                r.step<OldReceipt>("pay") {
+                    did += 1
+                    .Paid { cents: order.cents, key: r.key("pay") }
+                }?
+            } else {
+                .Refused
+            }
+        }?
+        assert did == 0
+        assert receipt == .Paid { cents: 4200, key: "refund-42/pay" }
+    }
+}

@@ -1,0 +1,82 @@
+/// The rules of a run, checked in every order that two requests and two crashes can happen in.
+namespace bloody
+
+/// Where one request is. `seen` is how many entries it read when it opened the log.
+@derive(Eq, Hash, Copy)
+priv enum At { Out, Open { seen: u8 }, Worked { seen: u8 } }
+
+/// `log` is how many of the two steps are saved. `first`/`second` count how often each step's work ran.
+@derive(Eq, Hash, Copy)
+priv struct Order { a: At, b: At, log: u8, first: u8, second: u8, crashes: u8, twice: bool }
+
+@derive(Eq, Hash, Copy)
+priv enum Act { OpenA, OpenB, WorkA, WorkB, SaveA, SaveB, CrashA, CrashB, CloseA, CloseB }
+
+@derive(Eq, Copy)
+priv enum Bug { None, NoLock, NoPlaceCheck }
+
+@derive(Copy)
+priv struct Rules { bug: Bug }
+
+priv fn order_free(m: Rules, s: Order) -> bool { m.bug != .None || (s.a is .Out && s.b is .Out) }
+
+priv fn order_act(m: Rules, s: Order, a: Act) -> Option<Order> {
+    let n = s
+    match a {
+        .OpenA => if s.a is .Out && order_free(m, s) && s.log < 2 { n.a = .Open { seen: s.log } } else { return .None },
+        .OpenB => if s.b is .Out && order_free(m, s) && s.log < 2 { n.b = .Open { seen: s.log } } else { return .None },
+        .WorkA => if s.a is .Open { seen } && seen < 2 { n = order_did(n, seen); n.a = .Worked { seen } } else { return .None },
+        .WorkB => if s.b is .Open { seen } && seen < 2 { n = order_did(n, seen); n.b = .Worked { seen } } else { return .None },
+        .SaveA => if s.a is .Worked { seen } { let (next, at) = order_save(m, n, seen); n = next; n.a = at } else { return .None },
+        .SaveB => if s.b is .Worked { seen } { let (next, at) = order_save(m, n, seen); n = next; n.b = at } else { return .None },
+        .CrashA => if s.crashes < 2 && !(s.a is .Out) { n.a = .Out; n.crashes += 1 } else { return .None },
+        .CrashB => if s.crashes < 2 && !(s.b is .Out) { n.b = .Out; n.crashes += 1 } else { return .None },
+        .CloseA => if s.a is .Open { seen } && seen == 2 { n.a = .Out } else { return .None },
+        .CloseB => if s.b is .Open { seen } && seen == 2 { n.b = .Out } else { return .None },
+    }
+    .Some(n)
+}
+
+priv fn order_did(s: Order, step: u8) -> Order {
+    let n = s
+    if step == 0 { n.first += 1 } else { n.second += 1 }
+    n
+}
+
+priv fn order_save(m: Rules, s: Order, seen: u8) -> (Order, At) {
+    let n = s
+    if s.log == seen {
+        n.log += 1
+        return (n, .Open { seen: seen + 1 })
+    }
+    if m.bug is .NoPlaceCheck { n.twice = true }
+    (n, .Out)
+}
+
+impl verify.Model<Order, Act> for Rules {
+    fn init(_m: Self, mut out: Vec<Order>) { out.push(Order { a: .Out, b: .Out, log: 0, first: 0, second: 0, crashes: 0, twice: false }) }
+    fn actions(m: Self, s: Order, mut out: Vec<Act>) {
+        let all: [Act; 10] = [.OpenA, .OpenB, .WorkA, .WorkB, .SaveA, .SaveB, .CrashA, .CrashB, .CloseA, .CloseB]
+        for i in 0..10 { if order_act(m, s, all[i]) is .Some(_) { out.push(all[i]) } }
+    }
+    fn step(m: Self, s: Order, a: Act) -> Option<Order> { order_act(m, s, a) }
+    fn check(_m: Self, s: Order, mut broken: Vec<verify.FailureId>) {
+        if s.twice { broken.push(verify.FailureId.invariant("log", .Custom("saved-twice"))) }
+        if s.first + s.second > 2 + s.crashes { broken.push(verify.FailureId.invariant("work", .Custom("done-again-without-a-crash"))) }
+        if s.log == 2 && (s.first == 0 || s.second == 0) { broken.push(verify.FailureId.invariant("work", .Custom("skipped"))) }
+    }
+}
+
+priv fn order_explore(bug: Bug) -> verify.Proof<Act> { verify.spec<Rules, Order, Act>(Rules { bug }).try_explore(.{ name: "run", max_states: .Some(100_000) }).verdict }
+
+test "work is only done again after a crash, in every order" {
+    let proof = order_explore(.None)
+    proof.assert_proved()
+}
+
+test "without the lock or the place check the proof fails" {
+    verify.assert_all_break([
+        verify.breaks("no lock", order_explore(.NoLock), .{}),
+        verify.breaks("no place check", order_explore(.NoPlaceCheck), .{}),
+    ])
+}
