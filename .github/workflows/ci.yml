@@ -18,6 +18,7 @@ jobs:
   verify:
     name: verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -90,6 +91,9 @@ jobs:
           ln -sfn "$BLOOD_BIN" "$HOME/.blood/bin/blood"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
+
+      - name: Fetch Blood packages
+        run: blood pkg fetch
 
       - name: Run full verification suite
         run: ./scripts/verify.sh
