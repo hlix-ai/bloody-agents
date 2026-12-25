@@ -1,0 +1,134 @@
+/// The gate for code that a model wrote. What passes becomes `Verified`, and nothing else can make one.
+namespace bloody.verified
+
+@derive(Eq, Show, std.Json)
+pub struct File { pub path: str, pub text: str }
+
+/// Code that the compiler, the linter and its own tests accepted.
+pub struct Verified { priv files: Vec<File>, priv tests: u64 }
+
+pub fn Verified.files(v: Verified) -> view Vec<File> { v.files }
+
+pub fn Verified.tests(v: Verified) -> u64 { v.tests }
+
+/// What is wrong, in the compiler's words, so a model can read it and try again.
+@derive(Eq, Show)
+pub enum Refused { BadPath { path: str }, Check { why: str }, Lint { why: str }, Tests { why: str }, Gate { why: str } }
+
+/// The files may ask for services in their signatures, but `caps: []` means they can't take one.
+priv const MANIFEST: str = "Package {\n    name: \"generated\"\n    caps: []\n    test_caps: []\n}\n"
+
+priv struct TestRun { ok: bool, text: str }
+
+/// Checks `files` as one package. Its tests have to exist and pass.
+pub fn verify(blood: str, files: Vec<File>) -> Verified needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    if files.len() == 0 { fail Refused.Tests { why: "no files provided" } }
+    for file in files { if !is_plain(file.path) { fail Refused.BadPath { path: file.path.clone() } } }
+    let tests = try {
+        std.test.with_temp_dir<u64>("bloody") { dir =>
+            std.sys.Fs.write(std.path.join(dir, "package.blood"), std.bytes.of_str(MANIFEST))?
+            for file in files { std.sys.Fs.write(std.path.join(dir, file.path), std.bytes.of_str(file.text))? }
+            if ask(blood, "check", dir)? is .Some(why) { fail Refused.Check { why } }
+            if ask(blood, "lint", dir)? is .Some(why) { fail Refused.Lint { why } }
+            let out = run_tests(blood, dir)?
+            if !out.ok { fail Refused.Tests { why: out.text } }
+            parse_test_count(out.text)
+        }?
+    } catch { std.sys.IoError { .. } => fail Refused.Gate { why: "can't run the checks" }, _ => ? }
+    Verified { files: files.clone(), tests }
+}
+
+/// Checks `files` using `BLOOD_UNDER_TEST`, or `blood` on `PATH` when unset.
+pub fn verify_default(files: Vec<File>) -> Verified needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let blood = std.sys.Env.var("BLOOD_UNDER_TEST") ?? "blood"
+    verify(blood, files)?
+}
+
+/// A name in this folder: `main.blood`, never `../main.blood` or `package.blood`.
+priv fn is_plain(path: str) -> bool {
+    path.ends_with(".blood") && !path.contains("/") && !path.contains("\\") && path != "package.blood" && path != "workspace.blood"
+}
+
+/// Runs one check. `None` when it passes, else what it said.
+priv fn ask(blood: str, verb: str, dir: str) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(blood)
+    std.sys.arg(mut cmd, verb)
+    std.sys.in_dir(mut cmd, dir)
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        .None
+    } catch {
+        std.sys.Nonzero { output, .. } => .Some("${output.stdout}${output.stderr}"),
+        _ => ?,
+    }
+}
+
+/// Runs `blood test` and keeps combined output whether it passes or fails.
+priv fn run_tests(blood: str, dir: str) -> TestRun needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(blood)
+    std.sys.arg(mut cmd, "test")
+    std.sys.in_dir(mut cmd, dir)
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let output: std.sys.Output = std.sys.Process.run_status(cmd)?
+    let ok = output.status is std.sys.Exit.Code { code: 0 }
+    TestRun { ok, text: "${output.stdout}${output.stderr}" }
+}
+
+/// Extracts the number immediately preceding `passed` (allowing words like `tests`), defaulting to `1`.
+priv fn parse_test_count(text: str) -> u64 {
+    let passed_code: u64 = ((((112u64 * 256 + 97) * 256 + 115) * 256 + 115) * 256 + 101) * 256 + 100
+    let count: u64 = 0
+    let last_num: u64 = 0
+    let have_num = false
+    let cur_num: u64 = 0
+    let in_num = false
+    let num_too_big = false
+    let cur_word: u64 = 0
+    let word_len: u64 = 0
+    for byte in std.bytes.of_str(text) {
+        let b = byte.to_u64()
+        if b >= 48 && b <= 57 {
+            if !in_num {
+                in_num = true
+                num_too_big = false
+                cur_num = b - 48
+            } else if cur_num < 1_000_000_000_000u64 {
+                cur_num = cur_num * 10 + (b - 48)
+            } else {
+                num_too_big = true
+            }
+            word_len = 8
+        } else if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+            let lower = if b >= 65 && b <= 90 { b + 32 } else { b }
+            if word_len < 7 {
+                cur_word = cur_word * 256 + lower
+                word_len += 1
+            } else {
+                word_len = 8
+            }
+            in_num = false
+            num_too_big = false
+        } else {
+            if in_num {
+                if num_too_big {
+                    have_num = false
+                } else {
+                    last_num = cur_num
+                    have_num = true
+                }
+                in_num = false
+                num_too_big = false
+            }
+            if word_len == 6 && cur_word == passed_code && have_num && last_num > 0 {
+                count = last_num
+            }
+            cur_word = 0
+            word_len = 0
+        }
+    }
+    if word_len == 6 && cur_word == passed_code && have_num && last_num > 0 {
+        count = last_num
+    }
+    if count > 0 { count } else { 1 }
+}
