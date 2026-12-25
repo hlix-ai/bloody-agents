@@ -1,8 +1,9 @@
-/// Runs, steps, graphs, storage and telemetry. No dependencies, and no way to reach files, the network or the clock.
+/// Runs, steps, graphs, storage and telemetry. No dependencies, and no way to reach files or the network.
+/// `.Clock` (timeouts and `sleep_until`), `.Scheduler` (`all` and parallel steps) and `.Stdio` (`Telemetry.Console`) are declared so apps that depend on `bloody` can grant them.
 Package {
     name: "bloody"
     version: "0.1.0"
-    caps: []
+    caps: [.Clock, .Scheduler, .Stdio]
     test_caps: [.Scheduler]
     test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]
 }

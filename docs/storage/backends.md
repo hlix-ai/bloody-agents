@@ -4,11 +4,11 @@ Choose a `bloody.Storage` implementation matching your deployment target.
 
 | Backend | Package | Capabilities | Best for | Status |
 | --- | --- | --- | --- | --- |
-| `Storage.Memory` | `bloody` | `caps: []` | Unit tests, offline examples, ephemeral demos | `0.1` |
+| `Storage.Memory` | `bloody` | `caps: [.Clock, .Scheduler, .Stdio]` | Unit tests, offline examples, ephemeral demos | `0.1` |
 | `bloody.file.Files(dir)` | `bloody.file` | `.Fs` | Local development or a single server | `0.1` |
 | `WorkerStorage` (Durable Objects) | `bloody.workers` | JS host | Cloudflare Workers edge deployments | `0.1` |
-| `bloody.sql.PostgresStorage` | `bloody.sql` | `caps: []` (`SqlDriver`) | Shared PostgreSQL deployments | `0.3` |
-| `bloody.sql.D1Storage` | `bloody.sql` | `caps: []` (`SqlDriver`) | Shared Cloudflare D1 / SQLite deployments | `0.3` |
+| `bloody.sql.PostgresStorage` | `bloody.sql` | `caps: [.Clock, .Scheduler, .Stdio]` (`SqlDriver`) | Shared PostgreSQL deployments | `0.3` |
+| `bloody.sql.D1Storage` | `bloody.sql` | `caps: [.Clock, .Scheduler, .Stdio]` (`SqlDriver`) | Shared Cloudflare D1 / SQLite deployments | `0.3` |
 | `createD1Storage(db)` | `packages/workers/d1.mjs` | JS host (`D1Database`) | Workers using Cloudflare D1 instead of Durable Objects | `0.3` |
 
 ## `Storage.Memory` (`0.1`)
@@ -49,7 +49,7 @@ See [Cloudflare and Edge](../serving-and-deployment/cloudflare-and-edge.md) for 
 
 ## PostgreSQL and D1 (`bloody.sql`)
 
-`bloody.sql` ([`packages/sql/README.md`](../../packages/sql/README.md)) implements parameterized `bloody.Storage` layers over a minimal `SqlDriver` service (`caps: []`):
+`bloody.sql` ([`packages/sql/README.md`](../../packages/sql/README.md)) implements parameterized `bloody.Storage` layers over a minimal `SqlDriver` service (`caps: [.Clock, .Scheduler, .Stdio]`):
 
 ```blood
 @derive(Eq, Show)

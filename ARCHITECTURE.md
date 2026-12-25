@@ -44,7 +44,7 @@ The first call fails with `bloody.Error.Waiting { name, ask }`, which callers ha
  │  bloody.search    Vectors, Embedder, RAG, Recall, KnowledgeBase           │
  ├───────────────────────────────────────────────────────────────────────────┤
  │  bloody           run, step, sleep, Schedule, WorkflowSpec, watch, graph, │  no deps,
- │                   Storage, Telemetry                                      │  caps: []
+ │                   Storage, Telemetry                                      │  caps: .Clock .Scheduler .Stdio
  └───────────────────────────────────────────────────────────────────────────┘
         ▲                  ▲                ▲                  ▲
    bloody.file        bloody.sql      Durable Objects     bloody.otel
@@ -56,30 +56,30 @@ The first call fails with `bloody.Error.Waiting { name, ask }`, which callers ha
 
 | Package | Folder | Contents | Capabilities |
 | --- | --- | --- | --- |
-| `bloody` | `packages/core` | `Run`, `run`, `step`, `retry`, `step_with` (`StepOptions`), `wait_for`, `answer`, `send`, `receive`, `child`, `spawn_id`, `each`, `all`, `fork`, `sleep_until`, `sleep_until_at`, `Schedule`, `WorkflowSpec`, `StepSpec`, `BlueprintError`, `watch`, `key`, `saved`, `save`, `graph`, `Storage`, `Telemetry` | None (`caps: []`) |
+| `bloody` | `packages/core` | `Run`, `run`, `step`, `retry`, `step_with` (`StepOptions`), `wait_for`, `answer`, `send`, `receive`, `child`, `spawn_id`, `each`, `all`, `fork`, `sleep_until`, `sleep_until_at`, `Schedule`, `WorkflowSpec`, `StepSpec`, `BlueprintError`, `watch`, `key`, `saved`, `save`, `graph`, `Storage`, `Telemetry` | `.Clock .Scheduler .Stdio` |
 | `bloody.agents` | `packages/agents` | `Agent`, `Reply`, `ask`, `generate`, `stream`, `generate_parallel`, `generate_object`, `generate_in`, `stream_in`, `Thread` (`user_from`, `parse_speaker`, `shorten`), `Window`, `Notes`, `Redact`, `Budget`, `Cached`, `Observe`, `Fallback`, `Guard` (`Injection`, `Private`, `Moderate`), `Skill`, `Goal` (`pursue`), `Score`, `Cases`, `compare`, `Feedback`, `Rating`, `FeedbackSummary` | Type O (`ai`) |
-| `bloody.serve` | `packages/serve` | `Method`, `Header`, `Request`, `Response`, `match_path`, `SseEvent`, `sse_chunk`, `sse_json`, `Response.sse`, `RunReply`, `AnswerInput`, `answer_raw`, `dispatch`, `dispatch_stream`, `GET /runs/:id/watch`, `Auth` (`AllowAll`, `Bearer`), `dispatch_authed`, `Policy`, `PolicyRule`, `dispatch_policy` | None (`caps: []`) |
-| `bloody.file` | `packages/file` | `Files`, `unlock` ([README](packages/file/README.md)) | `.Fs` |
-| `bloody.sql` | `packages/sql` | `SqlDriver`, `POSTGRES_SCHEMA`, `D1_SCHEMA`, `PostgresStorage`, `D1Storage`, `InMemorySqlDriver` | None (`caps: []`) |
+| `bloody.serve` | `packages/serve` | `Method`, `Header`, `Request`, `Response`, `match_path`, `SseEvent`, `sse_chunk`, `sse_json`, `Response.sse`, `RunReply`, `AnswerInput`, `answer_raw`, `dispatch`, `dispatch_stream`, `GET /runs/:id/watch`, `Auth` (`AllowAll`, `Bearer`), `dispatch_authed`, `Policy`, `PolicyRule`, `dispatch_policy` | `.Clock .Scheduler .Stdio` |
+| `bloody.file` | `packages/file` | `Files`, `unlock` ([README](packages/file/README.md)) | `.Clock .Fs .Scheduler .Stdio` |
+| `bloody.sql` | `packages/sql` | `SqlDriver`, `POSTGRES_SCHEMA`, `D1_SCHEMA`, `PostgresStorage`, `D1Storage`, `InMemorySqlDriver` | `.Clock .Scheduler .Stdio` |
 | `bloody.verified` | `packages/verified` | `File`, `Verified`, `Refused`, `verify`, `verify_default`, `Program` | `.Clock .Env .Fs .Process .Random` |
-| `bloody.sandbox` | `packages/sandbox` | `Sandbox` (`DenyAll`, `Memory`), `resolve_scoped`, `read_scoped`, `write_scoped`, `list_scoped` | `.Fs` |
-| `bloody.otel` | `packages/otel` | `OtelSpan`, `SpanExporter`, `OtelRead`, `OtelMemory`, `OtelTelemetry`, `encode_otlp_json` | None (`caps: []`) |
-| `bloody.search` | `packages/search` | `Vectors` (`Memory`), `Embedder` (`Hash`), `split`, `index_document`, `query`, `rerank`, `Recall`, `KnowledgeBase` | None (`caps: []`) |
-| `bloody.mcp` | `packages/mcp` | `handle_rpc`, `handle_http`, `McpTransport`, `McpClient` | None (`caps: []`) |
-| `bloody.a2a` | `packages/a2a` | `AgentSkill`, `AgentCard`, `TaskState`, `A2aTask`, `handle_a2a`, `A2aTransport`, `A2aClient` | None (`caps: []`) |
-| `bloody.channels` | `packages/channels` | `ChannelKind`, `IncomingMessage`, `OutgoingReply`, `SlackEvent`, `DiscordEvent`, `parse_slack`, `parse_discord`, `parse_telegram`, `handle_slack`, `handle_discord`, `handle_telegram` | None (`caps: []`) |
-| `bloody.voice` | `packages/voice` | `AudioFormat`, `AudioClip`, `Transcript`, `SpeechOptions`, `VoiceError`, `Voice`, `Voice.Stats`, `Voice.Fake`, `listen_step`, `speak_step` | None (`caps: []`) |
-| `bloody.browser` | `packages/browser` | `BrowserAction`, `PageState`, `ActionResult`, `BrowserError`, `Browser`, `Browser.Stats`, `Browser.Memory`, `Browser.Restrict`, `step` | None (`caps: []`) |
-| `bloody.computer` | `packages/computer` | `MouseButton`, `DisplaySize`, `GuiAction`, `GuiResult`, `ComputerError`, `Computer`, `Computer.Log`, `Computer.Memory`, `Computer.Bounded`, `step`, `approved_step` | None (`caps: []`) |
-| `bloody.acp` | `packages/acp` | `PROTOCOL_VERSION`, `AgentMeta`, `StopReason`, `Session`, `PromptReply`, `AcpTransport`, `AcpClient`, `handle_acp` | None (`caps: []`) |
-| `bloody.identity` | `packages/identity` | `AgentIdentity`, `SignedClaim`, `IdentityError`, `Signer`, `Verifier`, `HmacIdentity`, `issue_claim`, `verify_claim`, `SignedAgentAuth`, `constant_time_eq`, `sha256_hex`, `hmac_sha256_hex` | None (`caps: []`) |
-| `bloody.studio` | `packages/studio` | `handle_studio` local Run Inspector HTML UI and JSON API | None (`caps: []`) |
+| `bloody.sandbox` | `packages/sandbox` | `Sandbox` (`DenyAll`, `Memory`), `resolve_scoped`, `read_scoped`, `write_scoped`, `list_scoped` | `.Clock .Fs .Scheduler .Stdio` |
+| `bloody.otel` | `packages/otel` | `OtelSpan`, `SpanExporter`, `OtelRead`, `OtelMemory`, `OtelTelemetry`, `encode_otlp_json` | `.Clock .Scheduler .Stdio` |
+| `bloody.search` | `packages/search` | `Vectors` (`Memory`), `Embedder` (`Hash`), `split`, `index_document`, `query`, `rerank`, `Recall`, `KnowledgeBase` | `.Clock .Scheduler .Stdio` |
+| `bloody.mcp` | `packages/mcp` | `handle_rpc`, `handle_http`, `McpTransport`, `McpClient` | `.Clock .Scheduler .Stdio` |
+| `bloody.a2a` | `packages/a2a` | `AgentSkill`, `AgentCard`, `TaskState`, `A2aTask`, `handle_a2a`, `A2aTransport`, `A2aClient` | `.Clock .Scheduler .Stdio` |
+| `bloody.channels` | `packages/channels` | `ChannelKind`, `IncomingMessage`, `OutgoingReply`, `SlackEvent`, `DiscordEvent`, `parse_slack`, `parse_discord`, `parse_telegram`, `handle_slack`, `handle_discord`, `handle_telegram` | `.Clock .Scheduler .Stdio` |
+| `bloody.voice` | `packages/voice` | `AudioFormat`, `AudioClip`, `Transcript`, `SpeechOptions`, `VoiceError`, `Voice`, `Voice.Stats`, `Voice.Fake`, `listen_step`, `speak_step` | `.Clock .Scheduler .Stdio` |
+| `bloody.browser` | `packages/browser` | `BrowserAction`, `PageState`, `ActionResult`, `BrowserError`, `Browser`, `Browser.Stats`, `Browser.Memory`, `Browser.Restrict`, `step` | `.Clock .Scheduler .Stdio` |
+| `bloody.computer` | `packages/computer` | `MouseButton`, `DisplaySize`, `GuiAction`, `GuiResult`, `ComputerError`, `Computer`, `Computer.Log`, `Computer.Memory`, `Computer.Bounded`, `step`, `approved_step` | `.Clock .Scheduler .Stdio` |
+| `bloody.acp` | `packages/acp` | `PROTOCOL_VERSION`, `AgentMeta`, `StopReason`, `Session`, `PromptReply`, `AcpTransport`, `AcpClient`, `handle_acp` | `.Clock .Scheduler .Stdio` |
+| `bloody.identity` | `packages/identity` | `AgentIdentity`, `SignedClaim`, `IdentityError`, `Signer`, `Verifier`, `HmacIdentity`, `issue_claim`, `verify_claim`, `SignedAgentAuth`, `constant_time_eq`, `sha256_hex`, `hmac_sha256_hex` | `.Clock .Scheduler .Stdio` |
+| `bloody.studio` | `packages/studio` | `handle_studio` local Run Inspector HTML UI and JSON API | `.Clock .Scheduler .Stdio` |
 | `bloody.workers` | `packages/workers` | `Bridge`, `WorkerStorage`, `WorkerModels`, `worker.mjs`, `runtime.mjs`, `RunDurableObject`, `d1.mjs`, `deployers/{vercel,netlify,deno}.mjs`, `wrangler.jsonc`, `config.capnp` ([README](packages/workers/README.md)) | None in Blood (JS host) |
 | `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` binding `Bridge` to `JsBridge` imports and exporting `bloody_probe`, `bloody_dispatch` | Host JSPI bridge |
-| `bloody.testkit` | `packages/testkit` | `storage()`, `DieAfter` | None (`caps: []`) |
+| `bloody.testkit` | `packages/testkit` | `storage()`, `DieAfter` | `.Clock .Scheduler .Stdio` |
 | `@bloody-agents/client` | `packages/client-ts` | Zero-dependency ESM TypeScript SDK with SSE streaming and `Last-Event-ID` reconnect | Node 18+ / browser `fetch` |
 
-Dependencies point downward. `bloody` has no dependency on models, files, HTTP, or Cloudflare. Projects that only need durable workflows depend on `bloody` and grant no capabilities.
+Dependencies point downward. `bloody` has no dependency on models, files, HTTP, or Cloudflare. Projects that only need durable workflows depend on `bloody` and grant it only `[.Clock, .Scheduler, .Stdio]`, which `step_with`, `sleep_until`, `all` and `Telemetry.Console` use; it still cannot reach files or the network.
 
 ## Agents
 
@@ -276,7 +276,7 @@ See [packages/workers/README.md](packages/workers/README.md) for deployment conf
 | The log is the source of truth | Run tests replay with `bloody.testkit.DieAfter` after each save |
 | Requests start, work, and finish | No timers or background tasks in `packages/core` |
 | Single writer per run | Every storage plug-in passes `bloody.testkit.storage()` |
-| No powers in core, serve, sql, otel, search, mcp, a2a, channels, voice, browser, computer, acp, identity, or studio | `caps: []` in each package's `package.blood` |
+| No file, network, process or environment powers in core, serve, sql, otel, search, mcp, a2a, channels, voice, browser, computer, acp, identity, or studio | `caps: [.Clock, .Scheduler, .Stdio]` in each package's `package.blood`, passed through from `bloody` |
 | Backwards-compatible logs | Entries carry version `v`; `packages/core/old_runs/v1_refund.jsonl` is decoded in tests |
 | Untrusted run IDs | Encoded in file paths (`bloody.file`) and parameterized in SQL (`bloody.sql`, `d1.mjs`) |
 | Tests stay out of production builds | All tests live under `<package>/tests/*_tests.blood` |
@@ -300,4 +300,4 @@ See [docs/features.md](docs/features.md) for the full feature matrix and status.
 | Tools as one enum | Lists of tool callbacks | Blood cannot store closures; `match` catches unhandled variants |
 | `Waiting` / `Sleeping` as errors | Special return wrapper | Callers must handle pausing explicitly via error propagation |
 | Type O (`ai`) | Custom provider clients | Shared model abstraction and provider ecosystem |
-| Separate `bloody` core | Monolithic package | Enforces `caps: []` and zero dependencies for workflow-only consumers |
+| Separate `bloody` core | Monolithic package | Enforces `caps: [.Clock, .Scheduler, .Stdio]` and zero dependencies for workflow-only consumers |

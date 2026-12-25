@@ -4,17 +4,17 @@ Package {
     version: "0.1.0"
     entry: "bloody.workers.wasm.probe"
     deps: [
-        Dep { name: "bloody", source: .Path { path: "../../core" }, caps: [] }
+        Dep { name: "bloody", source: .Path { path: "../../core" }, caps: [.Clock, .Scheduler, .Stdio] }
         Dep {
             name: "bloody.agents"
             source: .Path { path: "../../agents" }
-            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
-        Dep { name: "bloody.serve", source: .Path { path: "../../serve" }, caps: [] }
+        Dep { name: "bloody.serve", source: .Path { path: "../../serve" }, caps: [.Clock, .Scheduler, .Stdio] }
         Dep {
             name: "bloody.workers"
             source: .Path { path: ".." }
-            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
         Dep {
             name: "ai"

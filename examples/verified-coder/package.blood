@@ -3,8 +3,8 @@ Package {
     name: "verified_coder"
     entry: "verified_coder.main"
     deps: [
-        Dep { name: "bloody", caps: [] }
-        Dep { name: "bloody.agents", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloody", caps: [.Clock, .Scheduler, .Stdio] }
+        Dep { name: "bloody.agents", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "bloody.verified", caps: [.Clock, .Env, .Fs, .Process, .Random] }
         Dep {
             name: "ai"

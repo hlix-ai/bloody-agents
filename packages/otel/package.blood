@@ -2,6 +2,6 @@
 Package {
     name: "bloody.otel"
     version: "0.1.0"
-    caps: []
-    deps: [Dep { name: "bloody", caps: [] }]
+    caps: [.Clock, .Scheduler, .Stdio]
+    deps: [Dep { name: "bloody", caps: [.Clock, .Scheduler, .Stdio] }]
 }

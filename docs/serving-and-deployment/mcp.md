@@ -1,6 +1,6 @@
 # MCP
 
-`bloody.mcp` (`packages/mcp`, `caps: []`) implements a plain-value Model Context Protocol (MCP) JSON-RPC 2.0 server, HTTP adapter, and client transport contract. It depends only on `bloody` and `bloody.serve` and opens no sockets itself.
+`bloody.mcp` (`packages/mcp`, `caps: [.Clock, .Scheduler, .Stdio]`) implements a plain-value Model Context Protocol (MCP) JSON-RPC 2.0 server, HTTP adapter, and client transport contract. It depends only on `bloody` and `bloody.serve` and opens no sockets itself.
 
 ## Core types
 

@@ -1,10 +1,10 @@
 # Voice, Browser, and Computer Use
 
-Three `caps: []` packages provide durable service abstractions for audio I/O, web automation, and GUI actions. Each package depends only on `bloody`, ships deterministic in-memory layers for offline testing, and checkpoints operations as `bloody.Run` steps so replays never repeat side effects.
+Three packages declaring only `caps: [.Clock, .Scheduler, .Stdio]` provide durable service abstractions for audio I/O, web automation, and GUI actions. Each package depends only on `bloody`, ships deterministic in-memory layers for offline testing, and checkpoints operations as `bloody.Run` steps so replays never repeat side effects.
 
 ## Voice (`bloody.voice`)
 
-`bloody.voice` (`packages/voice`, `caps: []`) defines speech-to-text and text-to-speech behind the `Voice` service, paired with `Voice.Fake` and durable step helpers.
+`bloody.voice` (`packages/voice`, `caps: [.Clock, .Scheduler, .Stdio]`) defines speech-to-text and text-to-speech behind the `Voice` service, paired with `Voice.Fake` and durable step helpers.
 
 ```blood
 @derive(Copy, Eq, Show, std.Json)
@@ -85,7 +85,7 @@ let heard = bloody.run<bloody.voice.Transcript>("call-1") { r =>
 
 ## Browser (`bloody.browser`)
 
-`bloody.browser` (`packages/browser`, `caps: []`) defines web automation actions behind `Browser`, an offline fixture layer `Browser.Memory`, an SSRF and host-allowlist guard `Browser.Restrict`, and a durable `step` helper.
+`bloody.browser` (`packages/browser`, `caps: [.Clock, .Scheduler, .Stdio]`) defines web automation actions behind `Browser`, an offline fixture layer `Browser.Memory`, an SSRF and host-allowlist guard `Browser.Restrict`, and a durable `step` helper.
 
 ```blood
 @derive(Eq, Show, std.Json)
@@ -167,7 +167,7 @@ provide {
 
 ## Computer Use (`bloody.computer`)
 
-`bloody.computer` (`packages/computer`, `caps: []`) defines GUI automation behind `Computer`, an in-memory recording layer `Computer.Memory`, a bounds and key-block guard `Computer.Bounded`, and durable step helpers including human approval.
+`bloody.computer` (`packages/computer`, `caps: [.Clock, .Scheduler, .Stdio]`) defines GUI automation behind `Computer`, an in-memory recording layer `Computer.Memory`, a bounds and key-block guard `Computer.Bounded`, and durable step helpers including human approval.
 
 ```blood
 @derive(Copy, Eq, Show, std.Json)

@@ -2,10 +2,10 @@
 Package {
     name: "bloody.identity"
     version: "0.1.0"
-    caps: []
+    caps: [.Clock, .Scheduler, .Stdio]
     deps: [
-        Dep { name: "bloody", caps: [] }
-        Dep { name: "bloody.serve", caps: [] }
+        Dep { name: "bloody", caps: [.Clock, .Scheduler, .Stdio] }
+        Dep { name: "bloody.serve", caps: [.Clock, .Scheduler, .Stdio] }
     ]
     test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]
 }

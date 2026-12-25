@@ -1,6 +1,6 @@
 # Studio
 
-`bloody.studio` (`packages/studio`, `caps: []`) is a self-contained local HTTP run inspector UI and JSON API built over `bloody.Storage` and `bloody.serve`. It opens no sockets itself and serves no hosted gateway or visual no-code builder.
+`bloody.studio` (`packages/studio`, `caps: [.Clock, .Scheduler, .Stdio]`) is a self-contained local HTTP run inspector UI and JSON API built over `bloody.Storage` and `bloody.serve`. It opens no sockets itself and serves no hosted gateway or visual no-code builder.
 
 ## Handler API
 

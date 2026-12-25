@@ -4,13 +4,13 @@ Instead of global mutable registries, dependency-injection containers, or hidden
 
 ## Auditing powers with `caps` and `grants`
 
-Every package declares the system capabilities it is allowed to grant in `package.blood`. Core packages declare none:
+Every package declares the system capabilities it is allowed to use in `package.blood`. `bloody` declares only the clock, scheduler and console output that `step_with`, `sleep_until`, `all` and `Telemetry.Console` use, and packages built on it declare the same three:
 
 ```blood
 // packages/core/package.blood
 Package {
     name: "bloody"
-    caps: []
+    caps: [.Clock, .Scheduler, .Stdio]
     test_caps: [.Scheduler]
     test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]
 }
@@ -20,8 +20,8 @@ Package {
 // packages/serve/package.blood
 Package {
     name: "bloody.serve"
-    caps: []
-    deps: [Dep { name: "bloody", caps: [] }]
+    caps: [.Clock, .Scheduler, .Stdio]
+    deps: [Dep { name: "bloody", caps: [.Clock, .Scheduler, .Stdio] }]
 }
 ```
 

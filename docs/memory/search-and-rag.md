@@ -1,6 +1,6 @@
 # Search and RAG
 
-`bloody.search` (`packages/search`, `caps: []`) provides pluggable vector search, deterministic offline embeddings, UTF-8-safe document chunking, lexical reranking, and per-thread semantic message recall. It depends only on `bloody` and can run anywhere, including tests and Wasm builds.
+`bloody.search` (`packages/search`, `caps: [.Clock, .Scheduler, .Stdio]`) provides pluggable vector search, deterministic offline embeddings, UTF-8-safe document chunking, lexical reranking, and per-thread semantic message recall. It depends only on `bloody` and can run anywhere, including tests and Wasm builds.
 
 ## Vector store service (`Vectors`)
 

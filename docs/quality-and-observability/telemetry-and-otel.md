@@ -52,7 +52,7 @@ provide {
 
 ## OpenTelemetry exporter (`bloody.otel`)
 
-`bloody.otel` (`packages/otel`, `caps: []`) converts `bloody.Event` streams into OpenTelemetry spans and encodes OTLP/HTTP JSON `ExportTraceServiceRequest` payloads:
+`bloody.otel` (`packages/otel`, `caps: [.Clock, .Scheduler, .Stdio]`) converts `bloody.Event` streams into OpenTelemetry spans and encodes OTLP/HTTP JSON `ExportTraceServiceRequest` payloads:
 
 ```blood
 @derive(Eq, Show, std.Json)

@@ -76,7 +76,7 @@ pub fn Program.verify_default(prog: Program) -> (Verified, ProgramResult)
 
 ## Sandbox interface and scoped file helpers (`bloody.sandbox`)
 
-`bloody.sandbox` (`packages/sandbox`, `caps: [.Fs]`) defines a command-execution capability interface and workspace-scoped filesystem helpers for agents:
+`bloody.sandbox` (`packages/sandbox`, `caps: [.Clock, .Fs, .Scheduler, .Stdio]`) defines a command-execution capability interface and workspace-scoped filesystem helpers for agents:
 
 ```blood
 @derive(Eq, Show, std.Json)

@@ -1,6 +1,6 @@
 # HTTP and SSE
 
-`bloody.serve` models HTTP requests, responses, headers, path parameters, and Server-Sent Events (SSE) as plain Blood values with `caps: []` and zero socket dependencies. You can plug the same handlers into a native HTTP server, Cloudflare Workers, or unit tests.
+`bloody.serve` models HTTP requests, responses, headers, path parameters, and Server-Sent Events (SSE) as plain Blood values with `caps: [.Clock, .Scheduler, .Stdio]` (passed through from `bloody`) and zero socket dependencies. You can plug the same handlers into a native HTTP server, Cloudflare Workers, or unit tests.
 
 ## Core types and helpers
 

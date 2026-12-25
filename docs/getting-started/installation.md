@@ -64,15 +64,15 @@ Blood runs `*_tests.blood` files in the test batch and excludes them from produc
 
 ## Using `bloody-agents` in another project
 
-Add the packages you need in your `package.blood`. If you only need durable workflows, depend on `bloody` alone so your core package keeps `caps: []` and avoids pulling in Type O or HTTP tooling:
+Add the packages you need in your `package.blood`. If you only need durable workflows, depend on `bloody` alone and grant it `caps: [.Clock, .Scheduler, .Stdio]`, which avoids pulling in Type O or HTTP tooling:
 
 ```blood
 Package {
     name: "my_service"
-    caps: [.Fs]
+    caps: [.Clock, .Fs, .Scheduler, .Stdio]
     deps: [
-        Dep { name: "bloody", caps: [] }
-        Dep { name: "bloody.file", caps: [.Fs] }
+        Dep { name: "bloody", caps: [.Clock, .Scheduler, .Stdio] }
+        Dep { name: "bloody.file", caps: [.Clock, .Fs, .Scheduler, .Stdio] }
     ]
 }
 ```

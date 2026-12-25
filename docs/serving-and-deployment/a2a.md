@@ -1,6 +1,6 @@
 # A2A (Agent-to-Agent)
 
-`bloody.a2a` (`packages/a2a`, `caps: []`) implements plain-value Agent-to-Agent (A2A) agent card discovery, a JSON-RPC 2.0 HTTP handler backed by `bloody.Storage`, and a transport-agnostic client. It depends only on `bloody` and `bloody.serve` and opens no sockets itself.
+`bloody.a2a` (`packages/a2a`, `caps: [.Clock, .Scheduler, .Stdio]`) implements plain-value Agent-to-Agent (A2A) agent card discovery, a JSON-RPC 2.0 HTTP handler backed by `bloody.Storage`, and a transport-agnostic client. It depends only on `bloody` and `bloody.serve` and opens no sockets itself.
 
 ## Core types
 

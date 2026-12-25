@@ -21,7 +21,7 @@ Think of it as good manners, enforced by the type checker.
 
 ## Architecture at a glance
 
-Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `bloody.otel`, `bloody.search`, `bloody.mcp`, `bloody.a2a`, `bloody.channels`, `bloody.voice`, `bloody.browser`, `bloody.computer`, `bloody.acp`, `bloody.identity`, and `bloody.studio` declare `caps: []`.
+Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `bloody.otel`, `bloody.search`, `bloody.mcp`, `bloody.a2a`, `bloody.channels`, `bloody.voice`, `bloody.browser`, `bloody.computer`, `bloody.acp`, `bloody.identity`, and `bloody.studio` declare `caps: [.Clock, .Scheduler, .Stdio]`, passed through from `bloody`.
 
 ```text
    native Blood program              edge hosts (Workers / Vercel / Netlify / Deno)
@@ -37,7 +37,7 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
  │  bloody.search    Vectors, Embedder, RAG, Recall                          │
  ├───────────────────────────────────────────────────────────────────────────┤
  │  bloody           run, step, sleep, Schedule, watch, graph, Storage,      │  no deps,
- │                   Telemetry                                               │  caps: []
+ │                   Telemetry                                               │  caps: .Clock .Scheduler .Stdio
  └───────────────────────────────────────────────────────────────────────────┘
         ▲                  ▲                ▲                  ▲
    bloody.file        bloody.sql      Durable Objects     bloody.otel
@@ -46,27 +46,27 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 
 | Package | Folder | Responsibility | Capabilities |
 | --- | --- | --- | --- |
-| `bloody` | `packages/core` | `Run`, `run`, `step`, `retry`, `step_with`, `wait_for`, `answer`, `send`, `receive`, `child`, `spawn_id`, `each`, `all`, `fork`, `sleep_until`, `sleep_until_at`, `Schedule`, `watch`, `graph`, `Storage`, `Telemetry` | None (`caps: []`) |
+| `bloody` | `packages/core` | `Run`, `run`, `step`, `retry`, `step_with`, `wait_for`, `answer`, `send`, `receive`, `child`, `spawn_id`, `each`, `all`, `fork`, `sleep_until`, `sleep_until_at`, `Schedule`, `watch`, `graph`, `Storage`, `Telemetry` | `.Clock .Scheduler .Stdio` |
 | `bloody.agents` | `packages/agents` | `Agent`, `Reply`, `ask`, `generate`, `stream`, `generate_parallel`, `generate_object`, `generate_in`, `stream_in`, `Thread` (`user_from`, `parse_speaker`, `shorten`), `Window`, `Notes`, `Redact`, `Budget`, `Cached`, `Observe`, `Fallback`, `Guard`, `Skill`, `Goal`, `Score`, `Cases`, `compare` | Type O (`ai`) |
-| `bloody.serve` | `packages/serve` | Plain-value `Request`, `Response`, `match_path`, `SseEvent`, `dispatch`, `dispatch_stream`, `GET /runs/:id/watch`, `Sleeping` → `202`, `Auth`, `dispatch_authed` | None (`caps: []`) |
-| `bloody.file` | `packages/file` | Single-node filesystem `bloody.Storage` plug-in with hex-encoded IDs and lock recovery | `.Fs` |
-| `bloody.sql` | `packages/sql` | Parameterized PostgreSQL and Cloudflare D1 `bloody.Storage` plug-ins (`SqlDriver`, `POSTGRES_SCHEMA`, `D1_SCHEMA`, `InMemorySqlDriver`) | None (`caps: []`) |
+| `bloody.serve` | `packages/serve` | Plain-value `Request`, `Response`, `match_path`, `SseEvent`, `dispatch`, `dispatch_stream`, `GET /runs/:id/watch`, `Sleeping` → `202`, `Auth`, `dispatch_authed` | `.Clock .Scheduler .Stdio` |
+| `bloody.file` | `packages/file` | Single-node filesystem `bloody.Storage` plug-in with hex-encoded IDs and lock recovery | `.Clock .Fs .Scheduler .Stdio` |
+| `bloody.sql` | `packages/sql` | Parameterized PostgreSQL and Cloudflare D1 `bloody.Storage` plug-ins (`SqlDriver`, `POSTGRES_SCHEMA`, `D1_SCHEMA`, `InMemorySqlDriver`) | `.Clock .Scheduler .Stdio` |
 | `bloody.verified` | `packages/verified` | Compiler, linter, and test gate (`verify`, `verify_default`, `Program`) returning unforgeable `Verified` values (`caps: []`) | `.Clock .Env .Fs .Process .Random` |
-| `bloody.sandbox` | `packages/sandbox` | Execution `Sandbox` service (`DenyAll`, `Memory`) and workspace-jailed file tools (`resolve_scoped`, `read_scoped`, `write_scoped`, `list_scoped`) | `.Fs` |
-| `bloody.otel` | `packages/otel` | OpenTelemetry spans (`OtelSpan`), `SpanExporter`, `OtelMemory`, `OtelTelemetry`, and `encode_otlp_json` | None (`caps: []`) |
-| `bloody.search` | `packages/search` | Vector store (`Vectors`), `Embedder` (`Hash`), RAG (`split`, `index_document`, `query`, `rerank`), and semantic `Recall` | None (`caps: []`) |
-| `bloody.mcp` | `packages/mcp` | Plain-value MCP JSON-RPC 2.0 server (`handle_rpc`, `handle_http`) and client (`McpTransport`, `McpClient`) | None (`caps: []`) |
-| `bloody.a2a` | `packages/a2a` | Plain-value Agent-to-Agent discovery (`AgentCard`, `AgentSkill`), JSON-RPC 2.0 handler (`handle_a2a`), and client (`A2aTransport`, `A2aClient`) | None (`caps: []`) |
-| `bloody.channels` | `packages/channels` | Plain-value Slack, Discord, and Telegram webhook parsers and reply handlers (`parse_*`, `handle_*`) | None (`caps: []`) |
-| `bloody.voice` | `packages/voice` | `Voice` speech-to-text and text-to-speech service (`Voice.Fake`, `listen_step`, `speak_step`) | None (`caps: []`) |
-| `bloody.browser` | `packages/browser` | `Browser` web automation service (`Browser.Memory`, SSRF/allowlist `Browser.Restrict`, `step`) | None (`caps: []`) |
-| `bloody.computer` | `packages/computer` | GUI `Computer` service (`Computer.Memory`, `Computer.Bounded`, `step`, `approved_step`) | None (`caps: []`) |
-| `bloody.acp` | `packages/acp` | Plain-value ACP JSON-RPC 2.0 server (`handle_acp`), durable sessions, and `AcpClient` | None (`caps: []`) |
-| `bloody.identity` | `packages/identity` | `SignedClaim`, SHA-256 / HMAC-SHA256, `HmacIdentity`, and `SignedAgentAuth` | None (`caps: []`) |
-| `bloody.studio` | `packages/studio` | Local Run Inspector HTML UI and JSON API (`handle_studio`) | None (`caps: []`) |
+| `bloody.sandbox` | `packages/sandbox` | Execution `Sandbox` service (`DenyAll`, `Memory`) and workspace-jailed file tools (`resolve_scoped`, `read_scoped`, `write_scoped`, `list_scoped`) | `.Clock .Fs .Scheduler .Stdio` |
+| `bloody.otel` | `packages/otel` | OpenTelemetry spans (`OtelSpan`), `SpanExporter`, `OtelMemory`, `OtelTelemetry`, and `encode_otlp_json` | `.Clock .Scheduler .Stdio` |
+| `bloody.search` | `packages/search` | Vector store (`Vectors`), `Embedder` (`Hash`), RAG (`split`, `index_document`, `query`, `rerank`), and semantic `Recall` | `.Clock .Scheduler .Stdio` |
+| `bloody.mcp` | `packages/mcp` | Plain-value MCP JSON-RPC 2.0 server (`handle_rpc`, `handle_http`) and client (`McpTransport`, `McpClient`) | `.Clock .Scheduler .Stdio` |
+| `bloody.a2a` | `packages/a2a` | Plain-value Agent-to-Agent discovery (`AgentCard`, `AgentSkill`), JSON-RPC 2.0 handler (`handle_a2a`), and client (`A2aTransport`, `A2aClient`) | `.Clock .Scheduler .Stdio` |
+| `bloody.channels` | `packages/channels` | Plain-value Slack, Discord, and Telegram webhook parsers and reply handlers (`parse_*`, `handle_*`) | `.Clock .Scheduler .Stdio` |
+| `bloody.voice` | `packages/voice` | `Voice` speech-to-text and text-to-speech service (`Voice.Fake`, `listen_step`, `speak_step`) | `.Clock .Scheduler .Stdio` |
+| `bloody.browser` | `packages/browser` | `Browser` web automation service (`Browser.Memory`, SSRF/allowlist `Browser.Restrict`, `step`) | `.Clock .Scheduler .Stdio` |
+| `bloody.computer` | `packages/computer` | GUI `Computer` service (`Computer.Memory`, `Computer.Bounded`, `step`, `approved_step`) | `.Clock .Scheduler .Stdio` |
+| `bloody.acp` | `packages/acp` | Plain-value ACP JSON-RPC 2.0 server (`handle_acp`), durable sessions, and `AcpClient` | `.Clock .Scheduler .Stdio` |
+| `bloody.identity` | `packages/identity` | `SignedClaim`, SHA-256 / HMAC-SHA256, `HmacIdentity`, and `SignedAgentAuth` | `.Clock .Scheduler .Stdio` |
+| `bloody.studio` | `packages/studio` | Local Run Inspector HTML UI and JSON API (`handle_studio`) | `.Clock .Scheduler .Stdio` |
 | `bloody.workers` | `packages/workers` | JSPI edge host bridge, `RunDurableObject`, `d1.mjs`, and `deployers/{vercel,netlify,deno}.mjs` | None in Blood (JS host) |
 | `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) | Host JSPI bridge |
-| `bloody.testkit` | `packages/testkit` | Shared `Storage` conformance suite and `DieAfter` crash-injection layer | None (`caps: []`) |
+| `bloody.testkit` | `packages/testkit` | Shared `Storage` conformance suite and `DieAfter` crash-injection layer | `.Clock .Scheduler .Stdio` |
 | `@bloody-agents/client` | `packages/client-ts` | Zero-dependency TypeScript/ESM client SDK with SSE streaming and `Last-Event-ID` reconnect | Node 18+ / browser `fetch` |
 
 ## Documentation index

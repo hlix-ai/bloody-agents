@@ -3,12 +3,12 @@ Package {
     name: "bloody.agents"
     version: "0.1.0"
     test_deps: [
-        Dep { name: "bloody.testkit", caps: [] }
+        Dep { name: "bloody.testkit", caps: [.Clock, .Scheduler, .Stdio] }
         Dep { name: "verify", source: .Blood, caps: [] }
     ]
     test_caps: [.Scheduler]
     deps: [
-        Dep { name: "bloody", caps: [] }
+        Dep { name: "bloody", caps: [.Clock, .Scheduler, .Stdio] }
         Dep {
             name: "ai"
             source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "b00f02506e10f2ee028bcda2f06c4b6ded5f6430", path: "ai" }

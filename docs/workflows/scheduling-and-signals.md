@@ -143,7 +143,7 @@ if daily.is_due(last_tick_ms, now_ms) {
 }
 ```
 
-Because `packages/core` remains timer-free (`caps: []`), your host (for example a Cloudflare Cron trigger, Durable Object alarm, or system cron) calls `is_due` / `next_run_ms` and invokes `bloody.run`.
+Because `packages/core` never starts timers of its own (it only reads `std.sys.Clock` for timeouts and `sleep_until`), your host (for example a Cloudflare Cron trigger, Durable Object alarm, or system cron) calls `is_due` / `next_run_ms` and invokes `bloody.run`.
 
 ## Next steps
 

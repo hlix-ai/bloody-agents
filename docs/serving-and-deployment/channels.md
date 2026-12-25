@@ -1,6 +1,6 @@
 # Channels
 
-`bloody.channels` (`packages/channels`, `caps: []`) provides plain-value webhook parsers and HTTP reply handlers for Slack, Discord, and Telegram. It depends only on `bloody` and `bloody.serve`, opens no sockets, and maps every incoming message to a deterministic durable run ID.
+`bloody.channels` (`packages/channels`, `caps: [.Clock, .Scheduler, .Stdio]`) provides plain-value webhook parsers and HTTP reply handlers for Slack, Discord, and Telegram. It depends only on `bloody` and `bloody.serve`, opens no sockets, and maps every incoming message to a deterministic durable run ID.
 
 ## Core types
 

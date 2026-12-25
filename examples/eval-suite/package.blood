@@ -3,8 +3,8 @@ Package {
     name: "eval_suite"
     entry: "eval_suite.main"
     deps: [
-        Dep { name: "bloody", caps: [] }
-        Dep { name: "bloody.agents", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloody", caps: [.Clock, .Scheduler, .Stdio] }
+        Dep { name: "bloody.agents", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep {
             name: "ai"
             source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "b00f02506e10f2ee028bcda2f06c4b6ded5f6430", path: "ai" }

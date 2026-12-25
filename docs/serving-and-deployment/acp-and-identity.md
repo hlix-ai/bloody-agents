@@ -1,6 +1,6 @@
 # ACP and Agent Identity
 
-`bloody.acp` (`packages/acp`, `caps: []`) implements the Agent Client Protocol (ACP) over plain-value JSON-RPC 2.0 with durable sessions. `bloody.identity` (`packages/identity`, `caps: []`) adds pure-Blood SHA-256 and HMAC-SHA256 helpers, signed identity claims, and a `bloody.serve.Auth` layer. Both packages depend only on `bloody` and `bloody.serve` and open no sockets.
+`bloody.acp` (`packages/acp`, `caps: [.Clock, .Scheduler, .Stdio]`) implements the Agent Client Protocol (ACP) over plain-value JSON-RPC 2.0 with durable sessions. `bloody.identity` (`packages/identity`, `caps: [.Clock, .Scheduler, .Stdio]`) adds pure-Blood SHA-256 and HMAC-SHA256 helpers, signed identity claims, and a `bloody.serve.Auth` layer. Both packages depend only on `bloody` and `bloody.serve` and open no sockets.
 
 ## ACP (`bloody.acp`)
 
