@@ -24,4 +24,8 @@
       "new_sqlite_classes": ["RunDurableObject"]
     }
   ]
+  // Optional Cron Triggers example:
+  // "triggers": {
+  //   "crons": ["0 * * * *"]
+  // }
 }
