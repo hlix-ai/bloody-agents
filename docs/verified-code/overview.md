@@ -120,6 +120,8 @@ Workspace-scoped file helpers reject empty paths, leading `/`, NUL bytes, `\`, a
 | `write_scoped` | `write_scoped(root: str, rel: str, content: str) needs { std.sys.Fs } fails { SandboxError }` | Creates missing parent directories and writes UTF-8 `content` |
 | `list_scoped` | `list_scoped(root: str, rel: str) -> Vec<str> needs { std.sys.Fs } fails { SandboxError }` | Lists entry names in `rel` under `root` (pass `""` or `"."` to list `root`) |
 
+If the operating system denies a read, write, or directory listing (`EACCES` or `EPERM`), the helper returns `SandboxError.Denied` with the path and the system message.
+
 ## Iterative repair loop
 
 `examples/verified-coder/main.blood` wraps `verify_default` inside a durable `bloody.run` loop: each attempt asks the model for a structured `Candidate` (`files: Vec<CandidateFile>`), passes it through the gate, and feeds any `Refused` message back into the next prompt until it gets a `Verified` result or hits `max_attempts`.

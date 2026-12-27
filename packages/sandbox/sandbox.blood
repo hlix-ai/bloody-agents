@@ -131,7 +131,7 @@ pub fn list_scoped(root: str, rel: str) -> Vec<str> needs { std.sys.Fs } fails {
 priv fn map_io_kind(kind: std.sys.IoKind, path: str) -> SandboxError {
     match kind {
         .NotFound => SandboxError.NotFound { path: path.clone() },
-        .Denied => SandboxError.Denied { why: "${path}: ${kind.message()}" },
+        .Denied | .NotPermitted => SandboxError.Denied { why: "${path}: ${kind.message()}" },
         _ => SandboxError.Io { why: "${path}: ${kind.message()}" },
     }
 }
