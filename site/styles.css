@@ -301,12 +301,9 @@ main { position: relative; z-index: 1; }
   font-family: var(--font-mono);
   font-size: 13.5px;
   color: var(--text);
-  overflow-x: auto;
-  white-space: nowrap;
-  scrollbar-width: none;
+  overflow-wrap: anywhere;
 }
 
-.install-cmd::-webkit-scrollbar { display: none; }
 .install-cmd .prompt { color: var(--amber); margin-right: 8px; user-select: none; }
 
 .copy-btn {
@@ -931,7 +928,6 @@ img, svg, video { max-width: 100%; }
 .install-cmd {
   min-width: 0;
   flex: 1 1 auto;
-  -webkit-overflow-scrolling: touch;
 }
 
 .code-pane { max-width: 100%; min-width: 0; }

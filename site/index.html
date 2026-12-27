@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>bloody-agents — Durable serverless agents for Blood | hlix.ai</title>
-  <meta name="description" content="Durable agents, workflows, and graphs written natively in Blood 0.0.23. Append-only run logs, human approvals, exhaustive tool enums, and Cloudflare Workers edge support." />
+  <meta name="description" content="Durable agents, workflows, and graphs written natively in Blood 0.0.24. Append-only run logs, human approvals, exhaustive tool enums, and Cloudflare Workers edge support." />
   <meta property="og:title" content="bloody-agents — Durable serverless agents for Blood | hlix.ai" />
-  <meta property="og:description" content="Durable agents, workflows, and graphs written natively in Blood 0.0.23. Append-only run logs, human approvals, exhaustive tool enums, and Cloudflare Workers edge support." />
+  <meta property="og:description" content="Durable agents, workflows, and graphs written natively in Blood 0.0.24. Append-only run logs, human approvals, exhaustive tool enums, and Cloudflare Workers edge support." />
   <meta property="og:url" content="https://agents.hlix.ai" />
   <meta property="og:image" content="https://agents.hlix.ai/assets/hlix-og.png" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -46,7 +46,7 @@
     <section class="hero">
       <div class="container">
         <div class="hero-mark"><img src="./assets/agents-favicon.svg" width="68" height="68" alt="bloody-agents mark" /></div>
-        <div class="hero-badge"><span class="dot"></span> Blood 0.0.23+ · 83/100 (B) blood-scanner · MIT</div>
+        <div class="hero-badge"><span class="dot"></span> Blood 0.0.24 · 83/100 (B) blood-scanner · MIT</div>
         <h1><span class="grad-text">Durable agents</span> with manners enforced by the compiler.</h1>
         <p class="hero-sub">
           Append-only replay logs, zero-idle human approvals, exhaustive tool enums, explicit capabilities, and one codebase that runs natively or on Cloudflare Workers, Vercel, Netlify, and Deno.
@@ -55,14 +55,14 @@
         <div class="install-wrap" data-install-tabs>
           <div class="install-tabs">
             <div class="install-tab-list">
-              <button class="install-tab active" data-cmd="blood pkg add github:hlix-ai/bloody-agents">blood pkg</button>
-              <button class="install-tab" data-cmd="git clone https://github.com/hlix-ai/bloody-agents.git && cd bloody-agents && blood test">git clone</button>
+              <button class="install-tab active" data-cmd="blood pkg add github:hlix-ai/bloody-agents@v0.2.0 --name bloody --path packages/core --caps Clock,Scheduler,Stdio">blood pkg</button>
+              <button class="install-tab" data-cmd="git clone --branch v0.2.0 https://github.com/hlix-ai/bloody-agents.git &amp;&amp; cd bloody-agents &amp;&amp; blood pkg fetch &amp;&amp; blood test">git clone</button>
             </div>
-            <span class="install-meta">Blood 0.0.23+ · No API key needed for tests</span>
+            <span class="install-meta">v0.2.0 · No API key needed for tests</span>
           </div>
           <div class="install-cmd-row">
-            <div class="install-cmd"><span class="prompt">$</span><span data-install-cmd>blood pkg add github:hlix-ai/bloody-agents</span></div>
-            <button class="copy-btn" data-copy-install data-copy-text="blood pkg add github:hlix-ai/bloody-agents">Copy</button>
+            <div class="install-cmd"><span class="prompt">$</span><span data-install-cmd>blood pkg add github:hlix-ai/bloody-agents@v0.2.0 --name bloody --path packages/core --caps Clock,Scheduler,Stdio</span></div>
+            <button class="copy-btn" data-copy-install data-copy-text="blood pkg add github:hlix-ai/bloody-agents@v0.2.0 --name bloody --path packages/core --caps Clock,Scheduler,Stdio">Copy</button>
           </div>
         </div>
 
@@ -286,8 +286,9 @@ let resp = bloody.serve.dispatch(req) { id, body =&gt;
             <div class="doc-block" id="doc-start">
               <h3>Quickstart</h3>
               <p>Clone and run the full workspace verification suite (including <code>blood lint</code>, offline examples, JS checks, and Wasm probe) with zero API keys required.</p>
-<pre>git clone https://github.com/hlix-ai/bloody-agents.git
+<pre>git clone --branch v0.2.0 https://github.com/hlix-ai/bloody-agents.git
 cd bloody-agents
+blood pkg fetch
 blood check
 blood test
 ./scripts/verify.sh</pre>

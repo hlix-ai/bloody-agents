@@ -6,7 +6,7 @@ Comparison of features from the [Mastra documentation](https://mastra.ai/docs) w
 
 | Mark | Meaning |
 | --- | --- |
-| **0.1**, **0.2**, **0.3** | Implemented and shipped in that release |
+| **0.1**, **0.2**, **0.3** | Development milestone when the feature was implemented. See [GitHub Releases](https://github.com/hlix-ai/bloody-agents/releases) for published versions. |
 | Not needed | Handled directly by Blood or Type O |
 | No | Out of scope |
 

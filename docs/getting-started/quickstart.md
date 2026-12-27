@@ -4,7 +4,7 @@ Build a durable workflow, pause it for human approval, answer it, and run an age
 
 ## 1. Explore the offline examples
 
-Four runnable examples ship under `examples/`. All run offline with zero API keys:
+All five examples under `examples/` run offline without API keys.
 
 | Example | What it demonstrates |
 | --- | --- |
@@ -12,6 +12,7 @@ Four runnable examples ship under `examples/`. All run offline with zero API key
 | `examples/durable-workflow` | `Run.graph`, `Run.all`, idempotency keys, `wait_for`, and `bloody.serve.dispatch` |
 | `examples/eval-suite` | `Redact`, `Budget`, `Observe`, deterministic `Score` helpers, and `Score.judge` |
 | `examples/verified-coder` | Iterative model repair gated by `bloody.verified.verify_default` |
+| `examples/research-assistant` | Knowledge search, recall, MCP, telemetry, access policies, and Studio |
 
 Run any example test suite with:
 

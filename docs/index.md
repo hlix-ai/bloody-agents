@@ -72,7 +72,7 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 ## Documentation index
 
 ### Getting Started
-- [Installation](getting-started/installation.md) — Blood `0.0.23+` toolchain, workspace checks, and test layout (`<package>/tests/*_tests.blood`)
+- [Installation](getting-started/installation.md) — Blood `0.0.24` toolchain, workspace checks, and test layout (`<package>/tests/*_tests.blood`)
 - [Quickstart](getting-started/quickstart.md) — Run offline examples (including `research-assistant`) and build your first durable agent
 
 ### Core Concepts
@@ -117,7 +117,7 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 - [Studio](quality-and-observability/studio.md) — `bloody.studio` (`handle_studio`) local run inspector UI and JSON API
 
 ### Feature Comparison & Roadmap
-- [Feature Matrix](features.md) — Side-by-side comparison with Mastra and version status (`0.1` / `0.2` / `0.3`)
+- [Feature Matrix](features.md) — Side-by-side comparison with Mastra and development milestones
 
 ## Security note
 

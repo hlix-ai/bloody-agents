@@ -20,7 +20,7 @@ blood test
 
 ## Commands
 
-This workspace requires **Blood 0.0.23+** and does not hard-pin a compiler version. Run `blood update` to stay current.
+`workspace.blood` pins **Blood 0.0.24**. Run `blood toolchain install 0.0.24` if needed, then `blood pkg fetch` to verify the locked dependencies.
 
 | Task | Command |
 | --- | --- |

@@ -281,9 +281,9 @@ See [packages/workers/README.md](packages/workers/README.md) for deployment conf
 | Untrusted run IDs | Encoded in file paths (`bloody.file`) and parameterized in SQL (`bloody.sql`, `d1.mjs`) |
 | Tests stay out of production builds | All tests live under `<package>/tests/*_tests.blood` |
 
-## Versions
+## Development milestones
 
-| Version | Status | Scope |
+| Milestone | Status | Scope |
 | --- | --- | --- |
 | **0.1** | Implemented | `bloody`, `bloody.agents`, `bloody.serve`, `bloody.file`, `bloody.verified`, `bloody.workers`, `bloody.testkit`, and four offline examples |
 | **0.2** | Implemented | `sleep_until`, `sleep_until_at`, `Schedule`, `spawn_id`, `watch`, `GET /runs/:id/watch`, `Sleeping` → `202`, `Auth`/`dispatch_authed`, `Guard`, `Fallback`, `Skill`, `Goal`, `Thread.shorten`/`user_from`, `Cases`/`compare`, `bloody.otel`, and `@bloody-agents/client` |
