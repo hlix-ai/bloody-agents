@@ -59,7 +59,7 @@ Look up current syntax and standard-library signatures with `blood guide <topic>
 | `packages/identity` | `bloody.identity` | `SignedClaim`, SHA-256 / HMAC-SHA256, `HmacIdentity`, and `SignedAgentAuth`; `caps: [.Clock, .Scheduler, .Stdio]` |
 | `packages/studio` | `bloody.studio` | Local Run Inspector HTML UI and JSON API; `caps: [.Clock, .Scheduler, .Stdio]` |
 | `packages/workers` | `bloody.workers` | Edge host bridge, `worker.mjs`, `runtime.mjs`, `RunDurableObject`, `d1.mjs`, and `deployers/` |
-| `packages/workers/wasm` | `bloody.workers.wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) |
+| `packages/workers/wasm` | `bloody.workers.wasm` | Standalone Wasm `cdylib` with a 200 KiB gzip limit enforced by `scripts/verify.sh` |
 | `packages/testkit` | `bloody.testkit` | Shared plug-in conformance tests and `DieAfter`; `caps: [.Clock, .Scheduler, .Stdio]` |
 | `packages/client-ts` | `@bloody-agents/client` | Zero-dependency ESM TypeScript SDK with SSE streaming and `Last-Event-ID` reconnect |
 | `examples/` | | Offline examples (`support-agent`, `durable-workflow`, `eval-suite`, `verified-coder`, `research-assistant`), no API key required |

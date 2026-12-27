@@ -36,12 +36,12 @@ Compile the standalone WebAssembly module:
 
 ```sh
 cd packages/workers/wasm
-blood pkg lock
-blood build --target wasm32-unknown-unknown --emit cdylib -o ../worker.wasm
+blood pkg fetch
+blood build --target wasm32-unknown-unknown --emit cdylib --opt z -o ../worker.wasm
 ```
 
 - Set `BLOOD_WASM_LD` to point at `wasm-ld` if it is not on `PATH` when building `worker.wasm`.
-- The compiled `worker.wasm` module measures `93,917` bytes gzipped and requires `6` imports.
+- With Blood 0.0.24, the optimized module is about 91 KiB gzipped. Run `./scripts/verify.sh` from the repository root to measure the current build and check the 200 KiB limit.
 
 Serve locally with `workerd` or Wrangler:
 

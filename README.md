@@ -101,7 +101,7 @@ To run the full workspace check (including `blood lint`, all offline examples, J
 | `bloody.identity` | `packages/identity` | Agent identity claims (`SignedClaim`), pure-Blood SHA-256 / HMAC-SHA256, `HmacIdentity`, and `SignedAgentAuth` | `.Clock .Scheduler .Stdio` |
 | `bloody.studio` | `packages/studio` | Self-contained local HTTP Run Inspector HTML UI and JSON API (`handle_studio`) | `.Clock .Scheduler .Stdio` |
 | `bloody.workers` | `packages/workers` | Cloudflare Workers host bridge (`Bridge`, `WorkerStorage`, `WorkerModels`), `worker.mjs`, `runtime.mjs`, `RunDurableObject` (with alarm/Cron hooks), `d1.mjs`, and `deployers/{vercel,netlify,deno}.mjs` ([README](packages/workers/README.md)) | None in Blood (JS host) |
-| `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) exporting `bloody_probe` and `bloody_dispatch` | Host JSPI bridge |
+| `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` exporting `bloody_probe` and `bloody_dispatch` (about 91 KiB gzipped with `--opt z`) | Host JSPI bridge |
 | `bloody.testkit` | `packages/testkit` | Shared `Storage` conformance tests (`storage()`) and crash-injection layer (`DieAfter`) | `.Clock .Scheduler .Stdio` |
 | `@bloody-agents/client` | `packages/client-ts` | Zero-dependency ESM TypeScript SDK with SSE streaming and `Last-Event-ID` reconnect | Node 18+ / browser `fetch` |
 
