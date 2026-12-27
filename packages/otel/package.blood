@@ -1,7 +1,7 @@
 /// OpenTelemetry span conversion, exporter service and OTLP JSON encoding for `bloody.Telemetry`.
 Package {
     name: "bloody.otel"
-    version: "0.1.0"
+    version: "0.2.0"
     caps: [.Clock, .Scheduler, .Stdio]
     deps: [Dep { name: "bloody", caps: [.Clock, .Scheduler, .Stdio] }]
 }
