@@ -25,8 +25,8 @@ Build the standalone WebAssembly module:
 
 ```sh
 cd packages/workers/wasm
-blood pkg lock
-blood build --target wasm32-unknown-unknown --emit cdylib -o ../worker.wasm
+blood pkg fetch
+blood build --target wasm32-unknown-unknown --emit cdylib --opt z -o ../worker.wasm
 ```
 
 Run locally with `workerd` or Wrangler after building `worker.wasm`:

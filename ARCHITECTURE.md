@@ -261,7 +261,7 @@ The test suite uses Blood's native `verify` package across core, storage, agents
 
 `packages/workers` pairs a JavaScript host (`worker.mjs`, `runtime.mjs`, `RunDurableObject`, `d1.mjs`, `deployers/{vercel,netlify,deno}.mjs`, `wrangler.jsonc`, `config.capnp`) with Blood Wasm entrypoints (`packages/workers/wasm`, `Bridge`, `WorkerStorage`, `WorkerModels`, `JsBridge`, `bloody_probe`, `bloody_dispatch`).
 
-- **Compact Wasm artifact:** the standalone `bloody.workers.wasm` `cdylib` build measures `93,917` bytes gzipped (under the 200 KB cap), with 6 imports and `1,114,112` bytes of linear memory.
+- **The standalone Wasm build** is about 91 KiB gzipped with Blood 0.0.24 and `--opt z`. The verification script enforces a 200 KiB limit.
 - **Isolated instance per request:** requests do not share Wasm linear memory.
 - **Platform TLS:** outbound HTTPS calls execute through the edge runtime's `fetch`.
 - **Alarms and Cron triggers:** `RunDurableObject` supports `POST /schedule-alarm` and `alarm()` for sleeping runs (automatically scheduled on `202` `sleeping` responses), and `createWorkerApp` exports a `scheduled(controller, env, ctx)` handler for Cloudflare Cron Triggers.
@@ -281,9 +281,9 @@ See [packages/workers/README.md](packages/workers/README.md) for deployment conf
 | Untrusted run IDs | Encoded in file paths (`bloody.file`) and parameterized in SQL (`bloody.sql`, `d1.mjs`) |
 | Tests stay out of production builds | All tests live under `<package>/tests/*_tests.blood` |
 
-## Versions
+## Development milestones
 
-| Version | Status | Scope |
+| Milestone | Status | Scope |
 | --- | --- | --- |
 | **0.1** | Implemented | `bloody`, `bloody.agents`, `bloody.serve`, `bloody.file`, `bloody.verified`, `bloody.workers`, `bloody.testkit`, and four offline examples |
 | **0.2** | Implemented | `sleep_until`, `sleep_until_at`, `Schedule`, `spawn_id`, `watch`, `GET /runs/:id/watch`, `Sleeping` → `202`, `Auth`/`dispatch_authed`, `Guard`, `Fallback`, `Skill`, `Goal`, `Thread.shorten`/`user_from`, `Cases`/`compare`, `bloody.otel`, and `@bloody-agents/client` |

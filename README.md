@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://agents.hlix.ai"><img src="https://img.shields.io/badge/docs-agents.hlix.ai-E40017?style=flat-square" alt="docs" /></a>
-  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.24+-FF7A00?style=flat-square" alt="Blood" /></a>
+  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.24"><img src="https://img.shields.io/badge/Blood-0.0.24-FF7A00?style=flat-square" alt="Blood 0.0.24" /></a>
   <a href="https://github.com/hlix-ai/bloody-agents/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/hlix-ai/bloody-agents/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI" /></a>
   <a href="https://agents.hlix.ai"><img src="https://img.shields.io/badge/blood--scanner-83%2F100%20B-FFCC00?style=flat-square" alt="blood-scanner" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0B0B0C?style=flat-square" alt="license" /></a>
@@ -54,15 +54,24 @@ Good manners, enforced by the type checker.
 
 ## Requirements
 
-- [Blood](https://github.com/anomalyco/blood/releases) **0.0.24+** (`workspace.blood` pins `toolchain: "0.0.24"`; override with `BLOOD_TOOLCHAIN` or update with `blood toolchain use`)
+- [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), pinned in `workspace.blood`
 - Model dependency: [Type O](https://github.com/oorestisime/type-o) (`b00f02506e10f2ee028bcda2f06c4b6ded5f6430`)
 - No API key is required to run tests or examples
 
 ## Quick start
 
+In an existing Blood package, install the workflow runtime from [v0.2.0](https://github.com/hlix-ai/bloody-agents/releases/tag/v0.2.0).
+
 ```sh
-git clone https://github.com/hlix-ai/bloody-agents.git
+blood pkg add github:hlix-ai/bloody-agents@v0.2.0 --name bloody --path packages/core --caps Clock,Scheduler,Stdio
+```
+
+To try the full workspace and its five offline examples, clone the release and fetch the locked dependencies.
+
+```sh
+git clone --branch v0.2.0 https://github.com/hlix-ai/bloody-agents.git
 cd bloody-agents
+blood pkg fetch
 blood check
 blood test
 ```
@@ -92,7 +101,7 @@ To run the full workspace check (including `blood lint`, all offline examples, J
 | `bloody.identity` | `packages/identity` | Agent identity claims (`SignedClaim`), pure-Blood SHA-256 / HMAC-SHA256, `HmacIdentity`, and `SignedAgentAuth` | `.Clock .Scheduler .Stdio` |
 | `bloody.studio` | `packages/studio` | Self-contained local HTTP Run Inspector HTML UI and JSON API (`handle_studio`) | `.Clock .Scheduler .Stdio` |
 | `bloody.workers` | `packages/workers` | Cloudflare Workers host bridge (`Bridge`, `WorkerStorage`, `WorkerModels`), `worker.mjs`, `runtime.mjs`, `RunDurableObject` (with alarm/Cron hooks), `d1.mjs`, and `deployers/{vercel,netlify,deno}.mjs` ([README](packages/workers/README.md)) | None in Blood (JS host) |
-| `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) exporting `bloody_probe` and `bloody_dispatch` | Host JSPI bridge |
+| `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` exporting `bloody_probe` and `bloody_dispatch` (about 91 KiB gzipped with `--opt z`) | Host JSPI bridge |
 | `bloody.testkit` | `packages/testkit` | Shared `Storage` conformance tests (`storage()`) and crash-injection layer (`DieAfter`) | `.Clock .Scheduler .Stdio` |
 | `@bloody-agents/client` | `packages/client-ts` | Zero-dependency ESM TypeScript SDK with SSE streaming and `Last-Event-ID` reconnect | Node 18+ / browser `fetch` |
 
@@ -186,7 +195,7 @@ Use `bloody.serve.dispatch_stream` for `POST /runs/:id/stream` (and `POST /runs/
 
 - [docs/index.md](docs/index.md) — full documentation index and guides
 - [ARCHITECTURE.md](ARCHITECTURE.md) — runtime design, package layers, storage contract, verification model, and edge hosts
-- [docs/features.md](docs/features.md) — feature matrix and version status (`0.1`–`0.3`)
+- [docs/features.md](docs/features.md) — feature matrix and development milestones
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development workflow, adding plug-ins, and compatibility rules
 - [AGENTS.md](AGENTS.md) — repository rules and Blood conventions for contributors and coding agents
 - [packages/file/README.md](packages/file/README.md) — filesystem storage concurrency, locking, and path encoding

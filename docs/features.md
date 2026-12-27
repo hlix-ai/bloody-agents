@@ -6,7 +6,7 @@ Comparison of features from the [Mastra documentation](https://mastra.ai/docs) w
 
 | Mark | Meaning |
 | --- | --- |
-| **0.1**, **0.2**, **0.3** | Implemented and shipped in that release |
+| **0.1**, **0.2**, **0.3** | Development milestone when the feature was implemented. See [GitHub Releases](https://github.com/hlix-ai/bloody-agents/releases) for published versions. |
 | Not needed | Handled directly by Blood or Type O |
 | No | Out of scope |
 
@@ -153,7 +153,7 @@ Naming convention: plain words, no `create` or `Bloody` prefix, reusing Blood an
 | Storage single-writer conformance | `bloody.testkit.storage()` verifies `Busy`, `Conflict`, and path isolation | **0.1** |
 | Exhaustive tool and graph handling | `match` on enum variants catches missing cases at compile time | **0.1** |
 | Explicit capability auditing | Blood `caps` and `grants` declare required powers in `package.blood` | **0.1** |
-| Compact Workers Wasm artifact | `bloody.workers.wasm` builds to `93,917` bytes gzipped (6 imports, `1,114,112` bytes memory) | **0.1** |
+| Compact Workers Wasm artifact | `scripts/verify.sh` enforces a 200 KiB gzip limit on `bloody.workers.wasm` | **0.1** |
 | Parameterized SQL storage | `bloody.sql` and `d1.mjs` never interpolate run IDs into SQL | **0.3** |
 | Workers alarm and Cron triggers | `RunDurableObject.alarm` (`/schedule-alarm`) + `createWorkerApp.scheduled` (`runtime.mjs`) | **0.3** |
 

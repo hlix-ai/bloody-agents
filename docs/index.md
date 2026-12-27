@@ -65,14 +65,14 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 | `bloody.identity` | `packages/identity` | `SignedClaim`, SHA-256 / HMAC-SHA256, `HmacIdentity`, and `SignedAgentAuth` | `.Clock .Scheduler .Stdio` |
 | `bloody.studio` | `packages/studio` | Local Run Inspector HTML UI and JSON API (`handle_studio`) | `.Clock .Scheduler .Stdio` |
 | `bloody.workers` | `packages/workers` | JSPI edge host bridge, `RunDurableObject`, `d1.mjs`, and `deployers/{vercel,netlify,deno}.mjs` | None in Blood (JS host) |
-| `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` (`93,917` bytes gzipped, 6 imports, `1,114,112` bytes linear memory) | Host JSPI bridge |
+| `bloody.workers.wasm` | `packages/workers/wasm` | Standalone Wasm `cdylib` exporting `bloody_probe` and `bloody_dispatch` | Host JSPI bridge |
 | `bloody.testkit` | `packages/testkit` | Shared `Storage` conformance suite and `DieAfter` crash-injection layer | `.Clock .Scheduler .Stdio` |
 | `@bloody-agents/client` | `packages/client-ts` | Zero-dependency TypeScript/ESM client SDK with SSE streaming and `Last-Event-ID` reconnect | Node 18+ / browser `fetch` |
 
 ## Documentation index
 
 ### Getting Started
-- [Installation](getting-started/installation.md) — Blood `0.0.23+` toolchain, workspace checks, and test layout (`<package>/tests/*_tests.blood`)
+- [Installation](getting-started/installation.md) — Blood `0.0.24` toolchain, workspace checks, and test layout (`<package>/tests/*_tests.blood`)
 - [Quickstart](getting-started/quickstart.md) — Run offline examples (including `research-assistant`) and build your first durable agent
 
 ### Core Concepts
@@ -117,7 +117,7 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 - [Studio](quality-and-observability/studio.md) — `bloody.studio` (`handle_studio`) local run inspector UI and JSON API
 
 ### Feature Comparison & Roadmap
-- [Feature Matrix](features.md) — Side-by-side comparison with Mastra and version status (`0.1` / `0.2` / `0.3`)
+- [Feature Matrix](features.md) — Side-by-side comparison with Mastra and development milestones
 
 ## Security note
 

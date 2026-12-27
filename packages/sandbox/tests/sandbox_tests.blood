@@ -49,6 +49,13 @@ test "memory sandbox serves allowlisted commands and denies others" {
     }
 }
 
+test "scoped file errors report both permission failures as denied" {
+    let path = "ws/notes.txt"
+    assert map_io_kind(.Denied, path) == SandboxError.Denied { why: "ws/notes.txt: Permission denied" }
+    assert map_io_kind(.NotPermitted, path) == SandboxError.Denied { why: "ws/notes.txt: Operation not permitted" }
+    assert map_io_kind(.IsDir, path) is .Io { .. }
+}
+
 test "scoped file operations keep paths inside root" {
     provide { std.sys.MemFs } {
         assert resolve_scoped("ws", "notes.txt")? == "ws/notes.txt"

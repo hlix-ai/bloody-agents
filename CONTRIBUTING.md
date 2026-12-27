@@ -4,12 +4,13 @@ Thank you for contributing to `bloody-agents`. See [ARCHITECTURE.md](ARCHITECTUR
 
 ## Getting started
 
-1. Install **Blood 0.0.23+** from [its releases](https://github.com/anomalyco/blood/releases) (run `blood update` to stay current).
+1. Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), the version pinned in `workspace.blood`. If you already have Blood on macOS or Linux, run `blood toolchain install 0.0.24`.
 2. Clone the repository and run the checks:
 
 ```sh
 git clone https://github.com/hlix-ai/bloody-agents.git
 cd bloody-agents
+blood pkg fetch
 blood check
 blood test
 ```
@@ -96,7 +97,9 @@ Runs may remain paused for days or weeks, so older logs must stay readable:
 
 ## Versioning
 
-Before 1.0, minor releases (`0.1` to `0.2` to `0.3`) may change public APIs with migration notes in the changelog. Patch releases preserve API compatibility. Existing log entries remain readable across both.
+Before 1.0, minor releases may change public APIs. Document any migration steps in the release notes. Patch releases preserve API compatibility. Existing log entries remain readable across both.
+
+The Blood packages share one version. For a release, update their `package.blood` versions and the installation examples together. Run `blood pkg lock` and `./scripts/verify.sh`, then open a release PR. After the merged commit passes CI, publish a [GitHub release](https://github.com/hlix-ai/bloody-agents/releases) with a `vX.Y.Z` tag on that commit. Blood resolves packages from the Git tag. A merge alone does not publish a release.
 
 ## Security
 

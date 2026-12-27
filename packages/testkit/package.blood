@@ -1,7 +1,7 @@
 /// Tests that every plug-in runs on itself.
 Package {
     name: "bloody.testkit"
-    version: "0.1.0"
+    version: "0.2.0"
     caps: [.Clock, .Scheduler, .Stdio]
     deps: [Dep { name: "bloody", caps: [.Clock, .Scheduler, .Stdio] }]
 }
