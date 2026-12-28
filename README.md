@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://agents.hlix.ai"><img src="https://img.shields.io/badge/docs-agents.hlix.ai-E40017?style=flat-square" alt="docs" /></a>
-  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.24"><img src="https://img.shields.io/badge/Blood-0.0.24-FF7A00?style=flat-square" alt="Blood 0.0.24" /></a>
+  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.25"><img src="https://img.shields.io/badge/Blood-0.0.25-FF7A00?style=flat-square" alt="Blood 0.0.25" /></a>
   <a href="https://github.com/hlix-ai/bloody-agents/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/hlix-ai/bloody-agents/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI" /></a>
   <a href="https://agents.hlix.ai"><img src="https://img.shields.io/badge/blood--scanner-83%2F100%20B-FFCC00?style=flat-square" alt="blood-scanner" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0B0B0C?style=flat-square" alt="license" /></a>
@@ -54,7 +54,7 @@ Good manners, enforced by the type checker.
 
 ## Requirements
 
-- [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), pinned in `workspace.blood`
+- [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), pinned in `workspace.blood`
 - Model dependency: [Type O](https://github.com/oorestisime/type-o) (`b00f02506e10f2ee028bcda2f06c4b6ded5f6430`)
 - No API key is required to run tests or examples
 
