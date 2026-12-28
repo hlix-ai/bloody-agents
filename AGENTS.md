@@ -20,7 +20,7 @@ blood test
 
 ## Commands
 
-`workspace.blood` pins **Blood 0.0.24**. Run `blood toolchain install 0.0.24` if needed, then `blood pkg fetch` to verify the locked dependencies.
+`workspace.blood` pins **Blood 0.0.25**. Run `blood toolchain install 0.0.25` if needed, then `blood pkg fetch` to verify the locked dependencies.
 
 | Task | Command |
 | --- | --- |
