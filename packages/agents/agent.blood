@@ -36,7 +36,7 @@ pub fn Agent.ask(agent: Agent, r: bloody.Run, model: ai.Model, input: str) -> st
 }
 
 /// Asks the model and runs its tools until it is done. Each answer and tool result is a saved step.
-pub fn Agent.generate<T: ai.Toolset + std.Json>(
+pub fn Agent.generate<T: ai.Toolset + std.Json + std.Storable>(
     agent: Agent,
     r: bloody.Run,
     model: ai.Model,
@@ -47,7 +47,7 @@ pub fn Agent.generate<T: ai.Toolset + std.Json>(
 }
 
 /// Like `generate`, passing each streamed `ai.Event` to `emit` and returning the full `Reply`.
-pub fn Agent.stream<T: ai.Toolset + std.Json>(
+pub fn Agent.stream<T: ai.Toolset + std.Json + std.Storable>(
     agent: Agent,
     r: bloody.Run,
     model: ai.Model,
@@ -61,7 +61,7 @@ pub fn Agent.stream<T: ai.Toolset + std.Json>(
 }
 
 /// Runs uncached tool calls from a turn in parallel, then saves each result in call order.
-pub fn Agent.generate_parallel<T: ai.Toolset + std.Json>(
+pub fn Agent.generate_parallel<T: ai.Toolset + std.Json + std.Storable>(
     agent: Agent,
     r: bloody.Run,
     model: ai.Model,
@@ -152,7 +152,7 @@ pub fn Agent.generate_object<O: ai.Schema + std.Json>(
 }
 
 /// Runs the agent seeded from `thread`, appending the user prompt and final answer once per run.
-pub fn Agent.generate_in<T: ai.Toolset + std.Json>(
+pub fn Agent.generate_in<T: ai.Toolset + std.Json + std.Storable>(
     agent: Agent,
     r: bloody.Run,
     mut thread: Thread,
@@ -164,7 +164,7 @@ pub fn Agent.generate_in<T: ai.Toolset + std.Json>(
 }
 
 /// Like `generate_in`, passing each streamed `ai.Event` to `emit` and returning the full `Reply`.
-pub fn Agent.stream_in<T: ai.Toolset + std.Json>(
+pub fn Agent.stream_in<T: ai.Toolset + std.Json + std.Storable>(
     agent: Agent,
     r: bloody.Run,
     mut thread: Thread,
@@ -191,7 +191,7 @@ pub fn Agent.stream_in<T: ai.Toolset + std.Json>(
     reply
 }
 
-priv fn run_agent_turns<T: ai.Toolset + std.Json>(
+priv fn run_agent_turns<T: ai.Toolset + std.Json + std.Storable>(
     agent: Agent,
     r: bloody.Run,
     mut chat: ai.Chat,

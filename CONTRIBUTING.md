@@ -4,7 +4,7 @@ Thank you for contributing to `bloody-agents`. See [ARCHITECTURE.md](ARCHITECTUR
 
 ## Getting started
 
-1. Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), the version pinned in `workspace.blood`. If you already have Blood on macOS or Linux, run `blood toolchain install 0.0.25`.
+1. Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), the version pinned in `workspace.blood`. If you already have Blood on macOS or Linux, run `blood toolchain install 0.0.28`.
 2. Clone the repository and run the checks:
 
 ```sh

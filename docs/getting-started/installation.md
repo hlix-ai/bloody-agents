@@ -4,8 +4,8 @@ After the initial dependency fetch, you can build and test the workspace offline
 
 ## Requirements
 
-- **[Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)** — `workspace.blood` pins this compiler. If you already have Blood on macOS or Linux, run `blood toolchain install 0.0.25` to install it alongside your default version.
-- **No API key required** to check, lint, test, or run any of the five included examples. Models are simulated with `ai.Fake` from [Type O](https://github.com/oorestisime/type-o) (`b00f02506e10f2ee028bcda2f06c4b6ded5f6430`).
+- **[Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)** — `workspace.blood` pins this compiler. If you already have Blood on macOS or Linux, run `blood toolchain install 0.0.28` to install it alongside your default version.
+- **No API key required** to check, lint, test, or run any of the five included examples. Models are simulated with `ai.Fake` from [Type O](https://github.com/oorestisime/type-o) (`a183c25d0ce76ac4562d199b47b70fe36552dc20`).
 - **Node.js 18+** (optional) — Only needed if you run the `@bloody-agents/client` tests or Cloudflare Workers tooling (`workerd` / `wrangler`).
 
 ## Clone and verify

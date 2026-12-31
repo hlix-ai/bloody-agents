@@ -72,7 +72,7 @@ Dependencies point strictly downward. `bloody`, `bloody.serve`, `bloody.sql`, `b
 ## Documentation index
 
 ### Getting Started
-- [Installation](getting-started/installation.md) — Blood `0.0.25` toolchain, workspace checks, and test layout (`<package>/tests/*_tests.blood`)
+- [Installation](getting-started/installation.md) — Blood `0.0.28` toolchain, workspace checks, and test layout (`<package>/tests/*_tests.blood`)
 - [Quickstart](getting-started/quickstart.md) — Run offline examples (including `research-assistant`) and build your first durable agent
 
 ### Core Concepts

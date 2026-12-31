@@ -1,11 +1,11 @@
 Workspace {
-    toolchain: "0.0.25"
+    toolchain: "0.0.28"
     members: ["packages/*", "packages/workers/wasm", "examples/*"]
     grants: [
-        Grant { via: ["ai", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["ai", "http.tls"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["ai", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["ai", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["ai", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["ai", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { source: .Blood, via: ["ai", "http.tls"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { source: .Blood, via: ["ai", "http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["ai", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["ai", "http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }

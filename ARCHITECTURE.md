@@ -261,7 +261,7 @@ The test suite uses Blood's native `verify` package across core, storage, agents
 
 `packages/workers` pairs a JavaScript host (`worker.mjs`, `runtime.mjs`, `RunDurableObject`, `d1.mjs`, `deployers/{vercel,netlify,deno}.mjs`, `wrangler.jsonc`, `config.capnp`) with Blood Wasm entrypoints (`packages/workers/wasm`, `Bridge`, `WorkerStorage`, `WorkerModels`, `JsBridge`, `bloody_probe`, `bloody_dispatch`).
 
-- **The standalone Wasm build** is about 91 KiB gzipped with Blood 0.0.25 and `--opt z`. The verification script enforces a 200 KiB limit.
+- **The standalone Wasm build** is about 87 KiB gzipped with Blood 0.0.28 and `--opt z`. The verification script enforces a 200 KiB limit.
 - **Isolated instance per request:** requests do not share Wasm linear memory.
 - **Platform TLS:** outbound HTTPS calls execute through the edge runtime's `fetch`.
 - **Alarms and Cron triggers:** `RunDurableObject` supports `POST /schedule-alarm` and `alarm()` for sleeping runs (automatically scheduled on `202` `sleeping` responses), and `createWorkerApp` exports a `scheduled(controller, env, ctx)` handler for Cloudflare Cron Triggers.

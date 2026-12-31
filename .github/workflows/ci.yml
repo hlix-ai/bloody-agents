@@ -59,9 +59,9 @@ jobs:
           done
 
       - name: Install Blood from workspace.blood
-        uses: anomalyco/blood/.github/actions/setup-blood@427981f4d5a53da52eaa1f70b75170bd23c2de46 # v0.0.25
+        uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
         with:
-          # This action caches ~/.cache/blood/pkgs, but 0.0.25 uses ~/.cache/blood/v1/pkgs.
+          # This action caches ~/.cache/blood/pkgs, but 0.0.28 uses ~/.cache/blood/v1/pkgs.
           cache: "false"
 
       - name: Fetch Blood packages

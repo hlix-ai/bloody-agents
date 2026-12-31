@@ -41,7 +41,7 @@ blood build --target wasm32-unknown-unknown --emit cdylib --opt z -o ../worker.w
 ```
 
 - Set `BLOOD_WASM_LD` to point at `wasm-ld` if it is not on `PATH` when building `worker.wasm`.
-- With Blood 0.0.25, the optimized module is about 91 KiB gzipped. Run `./scripts/verify.sh` from the repository root to measure the current build and check the 200 KiB limit.
+- With Blood 0.0.28, the optimized module is about 87 KiB gzipped. Run `./scripts/verify.sh` from the repository root to measure the current build and check the 200 KiB limit.
 
 Serve locally with `workerd` or Wrangler:
 
