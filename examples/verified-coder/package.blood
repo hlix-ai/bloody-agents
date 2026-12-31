@@ -8,7 +8,7 @@ Package {
         Dep { name: "bloody.verified", caps: [.Clock, .Env, .Fs, .Process, .Random] }
         Dep {
             name: "ai"
-            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "b00f02506e10f2ee028bcda2f06c4b6ded5f6430", path: "ai" }
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "a183c25d0ce76ac4562d199b47b70fe36552dc20", path: "ai" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]

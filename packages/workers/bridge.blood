@@ -102,7 +102,7 @@ priv fn format_headers(model: ai.Model) -> str {
     out
 }
 
-priv fn read_stream<F: ai.Format>(emit: |move ai.Event|) needs { Bridge } fails { ai.Error } {
+priv fn read_stream<F: ai.Format + std.Storable>(emit: |move ai.Event|) needs { Bridge } fails { ai.Error } {
     let reader = ai.Reader.new<F>()
     loop {
         let chunk = Bridge.next_chunk()

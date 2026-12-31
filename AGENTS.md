@@ -20,7 +20,7 @@ blood test
 
 ## Commands
 
-`workspace.blood` pins **Blood 0.0.25**. Run `blood toolchain install 0.0.25` if needed, then `blood pkg fetch` to verify the locked dependencies.
+`workspace.blood` pins **Blood 0.0.28**. Run `blood toolchain install 0.0.28` if needed, then `blood pkg fetch` to verify the locked dependencies.
 
 | Task | Command |
 | --- | --- |
@@ -41,7 +41,7 @@ Look up current syntax and standard-library signatures with `blood guide <topic>
 | Folder | Package | Rule |
 | --- | --- | --- |
 | `packages/core` | `bloody` | No dependencies. `caps: [.Clock, .Scheduler, .Stdio]` (clock, scheduler and console output used by `step_with`, `sleep_until`, `all` and `Telemetry.Console`). No models, HTTP, or Cloudflare |
-| `packages/agents` | `bloody.agents` | Uses `bloody` and Type O (`ai`, rev `b00f02506e10f2ee028bcda2f06c4b6ded5f6430`) |
+| `packages/agents` | `bloody.agents` | Uses `bloody` and Type O (`ai`, rev `a183c25d0ce76ac4562d199b47b70fe36552dc20`) |
 | `packages/serve` | `bloody.serve` | Plain-value HTTP, SSE, watch, and auth routing; `caps: [.Clock, .Scheduler, .Stdio]`; no sockets |
 | `packages/file` | `bloody.file` | Filesystem `bloody.Storage` plug-in (`caps: [.Clock, .Fs, .Scheduler, .Stdio]`) |
 | `packages/sql` | `bloody.sql` | Parameterized Postgres and D1 `bloody.Storage` plug-ins over `SqlDriver`; `caps: [.Clock, .Scheduler, .Stdio]` |
